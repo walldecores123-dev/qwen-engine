@@ -1,0 +1,14 @@
+﻿.qwen-github/
+.env
+.env.*
+*.key
+*.pem
+*.gguf
+models/
+data/
+*.db
+*.sqlite
+*.duckdb
+.cache/
+__pycache__/
+logs/
