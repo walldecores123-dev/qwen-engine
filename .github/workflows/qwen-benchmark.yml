@@ -1,0 +1,178 @@
+﻿name: Qwen Research Engine Benchmark
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    steps:
+      - name: Inspect cloud hardware
+        run: |
+          lscpu
+          free -h
+          df -h
+
+      - name: Build optimized llama.cpp
+        run: |
+          set -e
+          git clone --depth 1 https://github.com/ggml-org/llama.cpp.git
+          git -C llama.cpp rev-parse HEAD
+
+          cmake -S llama.cpp -B llama.cpp/build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DGGML_NATIVE=ON \
+            -DGGML_OPENMP=ON \
+            -DGGML_CUDA=OFF \
+            -DLLAMA_BUILD_TESTS=OFF \
+            -DLLAMA_BUILD_EXAMPLES=OFF
+
+          cmake --build llama.cpp/build \
+            --config Release \
+            --target llama-server llama-bench \
+            -j 2
+
+      - name: Download Qwen Q8
+        run: |
+          set -e
+          mkdir -p models
+
+          curl --fail --location --retry 3 \
+            "https://huggingface.co/bartowski/Qwen_Qwen3.5-4B-GGUF/resolve/main/Qwen_Qwen3.5-4B-Q8_0.gguf" \
+            -o models/qwen-q8.gguf
+
+          ls -lh models/qwen-q8.gguf
+          test "$(stat -c%s models/qwen-q8.gguf)" -gt 4000000000
+          test "$(head -c4 models/qwen-q8.gguf)" = "GGUF"
+
+      - name: CPU speed benchmark
+        run: |
+          set -e
+          mkdir -p results
+
+          for threads in 1 2; do
+            echo "Testing $threads CPU threads"
+
+            llama.cpp/build/bin/llama-bench \
+              -m models/qwen-q8.gguf \
+              -ngl 0 \
+              -t "$threads" \
+              -p 256 \
+              -n 64 \
+              -r 2 \
+              | tee "results/benchmark-${threads}.txt"
+          done
+
+      - name: Test Qwen intelligence
+        run: |
+          set -e
+
+          llama.cpp/build/bin/llama-server \
+            -m models/qwen-q8.gguf \
+            -t 2 \
+            -tb 2 \
+            -c 2048 \
+            -b 128 \
+            -ub 64 \
+            -np 1 \
+            -ngl 0 \
+            --reasoning off \
+            --host 127.0.0.1 \
+            --port 8080 \
+            > results/server.log 2>&1 &
+
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
+
+          for i in $(seq 1 120); do
+            if curl -fsS http://127.0.0.1:8080/health; then
+              break
+            fi
+            kill -0 "$SERVER_PID" || exit 1
+            sleep 2
+          done
+
+          curl -fsS http://127.0.0.1:8080/health
+
+          python3 - <<'PY'
+          import json
+          import urllib.request
+          import time
+
+          tests = {
+              "reasoning": (
+                  "A wallet buys tokens for $1000 and sells all "
+                  "for $1500. Total fees are $50. Calculate net profit."
+              ),
+              "coding": (
+                  "Write a Python function that calculates net realized "
+                  "profit from matched purchase cost, sale proceeds and fees."
+              ),
+              "data_analysis": (
+                  "Wallet A earned $100 profit every week for 10 weeks. "
+                  "Wallet B earned $1000 once and nothing in other weeks. "
+                  "Compare consistency and total profitability."
+              ),
+              "crypto_research": (
+                  "Explain a reliable method for discovering consistently "
+                  "profitable Solana wallets while identifying transfers, "
+                  "missing cost basis and suspicious trading patterns."
+              )
+          }
+
+          results = {}
+
+          for name, prompt in tests.items():
+              start = time.monotonic()
+
+              body = {
+                  "messages": [
+                      {
+                          "role": "system",
+                          "content": "Be precise, concise and evidence-based. Never invent data."
+                      },
+                      {"role": "user", "content": prompt}
+                  ],
+                  "temperature": 0,
+                  "max_tokens": 256,
+                  "stream": False
+              }
+
+              request = urllib.request.Request(
+                  "http://127.0.0.1:8080/v1/chat/completions",
+                  data=json.dumps(body).encode(),
+                  headers={"Content-Type": "application/json"}
+              )
+
+              with urllib.request.urlopen(request, timeout=300) as response:
+                  result = json.load(response)
+
+              elapsed = time.monotonic() - start
+
+              results[name] = {
+                  "prompt": prompt,
+                  "response": result["choices"][0]["message"]["content"],
+                  "elapsed_seconds": round(elapsed, 2),
+                  "usage": result.get("usage"),
+                  "timings": result.get("timings")
+              }
+
+              print(name)
+              print(json.dumps(results[name], indent=2))
+
+          with open("results/intelligence.json", "w") as f:
+              json.dump(results, f, indent=2)
+          PY
+
+      - name: Save benchmark results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qwen-benchmark-results
+          path: results/
+          retention-days: 7
