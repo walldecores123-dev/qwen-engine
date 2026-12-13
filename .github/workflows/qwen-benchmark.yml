@@ -1,4 +1,4 @@
-﻿name: Qwen Research Engine Benchmark
+name: Qwen Research Engine Benchmark
 
 on:
   workflow_dispatch:
@@ -35,7 +35,7 @@ jobs:
           cmake --build llama.cpp/build \
             --config Release \
             --target llama-server llama-bench \
-            -j 2
+            -j 4
 
       - name: Download Qwen Q8
         run: |
@@ -55,7 +55,7 @@ jobs:
           set -e
           mkdir -p results
 
-          for threads in 1 2; do
+          for threads in 1 2 3 4; do
             echo "Testing $threads CPU threads"
 
             llama.cpp/build/bin/llama-bench \
@@ -74,11 +74,11 @@ jobs:
 
           llama.cpp/build/bin/llama-server \
             -m models/qwen-q8.gguf \
-            -t 2 \
-            -tb 2 \
-            -c 2048 \
-            -b 128 \
-            -ub 64 \
+            -t 4 \
+            -tb 4 \
+            -c 4096 \
+            -b 512 \
+            -ub 256 \
             -np 1 \
             -ngl 0 \
             --reasoning off \
@@ -89,7 +89,7 @@ jobs:
           SERVER_PID=$!
           trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
 
-          for i in $(seq 1 120); do
+          for i in $(seq 1 300); do
             if curl -fsS http://127.0.0.1:8080/health; then
               break
             fi
