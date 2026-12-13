@@ -1,4 +1,4 @@
-name: Qwen Research Engine Benchmark
+name: Qwen Optimized Research Benchmark
 
 on:
   workflow_dispatch:
@@ -6,76 +6,208 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: qwen-benchmark
+  cancel-in-progress: false
+
 jobs:
   benchmark:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
 
     steps:
-      - name: Inspect cloud hardware
+
+      - name: Detect available hardware
+        id: hardware
         run: |
+          set -euo pipefail
+
+          CPU=$(nproc)
+          MEMORY=$(free -m | awk '/Mem:/ {print $2}')
+
+          echo "CPU threads: $CPU"
+          echo "RAM MB: $MEMORY"
+
           lscpu
           free -h
           df -h
 
-      - name: Build optimized llama.cpp
+          echo "CPU_THREADS=$CPU" >> "$GITHUB_ENV"
+
+          CPU_HASH=$(lscpu | grep -E 'Model name|Flags' | sha256sum | cut -c1-16)
+
+          echo "cpu_hash=$CPU_HASH" >> "$GITHUB_OUTPUT"
+
+          mkdir -p results models engine
+
+      - name: Identify llama.cpp revision
+        id: engine-version
         run: |
-          set -e
-          git clone --depth 1 https://github.com/ggml-org/llama.cpp.git
-          git -C llama.cpp rev-parse HEAD
+          set -euo pipefail
+
+          REVISION=$(git ls-remote \
+            https://github.com/ggml-org/llama.cpp.git \
+            HEAD | cut -f1)
+
+          test -n "$REVISION"
+
+          echo "revision=$REVISION" >> "$GITHUB_OUTPUT"
+          echo "$REVISION" > results/engine-revision.txt
+
+      - name: Restore compiled inference engine
+        id: engine-cache
+        uses: actions/cache@v4
+        with:
+          path: engine
+          key: llama-native-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.hardware.outputs.cpu_hash }}-${{ steps.engine-version.outputs.revision }}
+
+      - name: Build inference engine if needed
+        if: steps.engine-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+
+          git init llama.cpp
+
+          git -C llama.cpp remote add origin \
+            https://github.com/ggml-org/llama.cpp.git
+
+          git -C llama.cpp fetch --depth 1 origin \
+            "${{ steps.engine-version.outputs.revision }}"
+
+          git -C llama.cpp checkout FETCH_HEAD
 
           cmake -S llama.cpp -B llama.cpp/build \
             -DCMAKE_BUILD_TYPE=Release \
             -DGGML_NATIVE=ON \
             -DGGML_OPENMP=ON \
             -DGGML_CUDA=OFF \
-            -DLLAMA_BUILD_TESTS=OFF \
-            -DLLAMA_BUILD_EXAMPLES=OFF
+            -DBUILD_SHARED_LIBS=OFF \
+            -DLLAMA_BUILD_TESTS=OFF
 
           cmake --build llama.cpp/build \
             --config Release \
             --target llama-server llama-bench \
-            -j 4
+            -j "$CPU_THREADS"
 
-      - name: Download Qwen Q8
+          cp llama.cpp/build/bin/llama-server engine/
+          cp llama.cpp/build/bin/llama-bench engine/
+
+          chmod +x engine/*
+
+          rm -rf llama.cpp
+
+      - name: Verify inference engine
         run: |
-          set -e
-          mkdir -p models
+          set -euo pipefail
 
-          curl --fail --location --retry 3 \
-            "https://huggingface.co/bartowski/Qwen_Qwen3.5-4B-GGUF/resolve/main/Qwen_Qwen3.5-4B-Q8_0.gguf" \
+          engine/llama-server --version
+          engine/llama-bench --help > results/benchmark-options.txt
+
+      - name: Restore Qwen Q8 model
+        id: model-cache
+        uses: actions/cache@v4
+        with:
+          path: models/qwen-q8.gguf
+          key: qwen35-4b-q8-bartowski-v1
+
+      - name: Download model if cache unavailable
+        if: steps.model-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+
+          curl --fail \
+            --location \
+            --retry 5 \
+            --retry-delay 5 \
+            "https://huggingface.co/bartowski/Qwen_Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q8_0.gguf" \
             -o models/qwen-q8.gguf
 
-          ls -lh models/qwen-q8.gguf
+      - name: Verify model integrity
+        run: |
+          set -euo pipefail
+
           test "$(stat -c%s models/qwen-q8.gguf)" -gt 4000000000
           test "$(head -c4 models/qwen-q8.gguf)" = "GGUF"
 
-      - name: CPU speed benchmark
+          ls -lh models/qwen-q8.gguf
+
+          echo "Engine cache: ${{ steps.engine-cache.outputs.cache-hit }}"
+          echo "Model cache: ${{ steps.model-cache.outputs.cache-hit }}"
+
+          df -h
+          free -h
+
+      - name: Benchmark available CPU threads
         run: |
-          set -e
-          mkdir -p results
+          set -euo pipefail
 
-          for threads in 1 2 3 4; do
-            echo "Testing $threads CPU threads"
+          for THREADS in $(seq 1 "$CPU_THREADS"); do
 
-            llama.cpp/build/bin/llama-bench \
+            echo "Testing $THREADS threads"
+
+            engine/llama-bench \
               -m models/qwen-q8.gguf \
               -ngl 0 \
-              -t "$threads" \
+              -t "$THREADS" \
               -p 256 \
               -n 64 \
               -r 2 \
-              | tee "results/benchmark-${threads}.txt"
+              2>&1 | tee "results/benchmark-$THREADS.txt"
+
           done
 
-      - name: Test Qwen intelligence
+      - name: Select fastest generation configuration
         run: |
-          set -e
+          python3 - <<'PY'
+          import glob
+          import re
+          import os
+          import json
 
-          llama.cpp/build/bin/llama-server \
+          scores = []
+
+          for path in glob.glob("results/benchmark-*.txt"):
+              threads = int(re.search(r"benchmark-(\d+)", path).group(1))
+
+              with open(path) as f:
+                  for line in f:
+                      if "| tg64" in line:
+                          match = re.search(
+                              r"([\d.]+)\s*±\s*([\d.]+)", line
+                          )
+                          if match:
+                              scores.append({
+                                  "threads": threads,
+                                  "tokens_per_second": float(match.group(1))
+                              })
+
+          scores.sort(
+              key=lambda x: x["tokens_per_second"],
+              reverse=True
+          )
+
+          best = scores[0]["threads"] if scores else int(
+              os.environ["CPU_THREADS"]
+          )
+
+          with open(os.environ["GITHUB_ENV"], "a") as f:
+              f.write(f"BEST_THREADS={best}\n")
+
+          with open("results/thread-ranking.json", "w") as f:
+              json.dump(scores, f, indent=2)
+
+          print(json.dumps(scores, indent=2))
+          print("Selected threads:", best)
+          PY
+
+      - name: Run persistent Qwen inference server
+        run: |
+          set -euo pipefail
+
+          engine/llama-server \
             -m models/qwen-q8.gguf \
-            -t 4 \
-            -tb 4 \
+            -t "$BEST_THREADS" \
+            -tb "$CPU_THREADS" \
             -c 4096 \
             -b 512 \
             -ub 256 \
@@ -87,56 +219,88 @@ jobs:
             > results/server.log 2>&1 &
 
           SERVER_PID=$!
+
           trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
 
+          READY=0
+
           for i in $(seq 1 300); do
-            if curl -fsS http://127.0.0.1:8080/health; then
+
+            if curl -fsS \
+              http://127.0.0.1:8080/health \
+              >/dev/null 2>&1; then
+
+              READY=1
+              echo "Qwen is ready."
               break
             fi
-            kill -0 "$SERVER_PID" || exit 1
+
+            if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+              tail -100 results/server.log
+              exit 1
+            fi
+
+            if (( i % 15 == 0 )); then
+              echo "Model loading: $((i * 2)) seconds"
+            fi
+
             sleep 2
+
           done
 
-          curl -fsS http://127.0.0.1:8080/health
+          if [ "$READY" -ne 1 ]; then
+            tail -100 results/server.log
+            exit 1
+          fi
 
           python3 - <<'PY'
           import json
-          import urllib.request
           import time
+          import urllib.request
 
           tests = {
-              "reasoning": (
-                  "A wallet buys tokens for $1000 and sells all "
-                  "for $1500. Total fees are $50. Calculate net profit."
-              ),
-              "coding": (
-                  "Write a Python function that calculates net realized "
-                  "profit from matched purchase cost, sale proceeds and fees."
-              ),
-              "data_analysis": (
-                  "Wallet A earned $100 profit every week for 10 weeks. "
-                  "Wallet B earned $1000 once and nothing in other weeks. "
-                  "Compare consistency and total profitability."
-              ),
-              "crypto_research": (
-                  "Explain a reliable method for discovering consistently "
-                  "profitable Solana wallets while identifying transfers, "
-                  "missing cost basis and suspicious trading patterns."
-              )
+              "financial_reasoning":
+                  "A wallet buys for $1000 and sells for $1500. "
+                  "Fees are $50. Calculate exact net profit.",
+
+              "coding":
+                  "Write a concise Python function calculating realized "
+                  "profit from sale proceeds, purchase cost and fees.",
+
+              "consistency_analysis":
+                  "Wallet A earns $100 weekly for ten weeks. "
+                  "Wallet B earns $1000 once. Compare consistency.",
+
+              "critical_reasoning":
+                  "A wallet receives tokens from an unknown wallet "
+                  "and sells them for $50000. Can we establish "
+                  "its realized trading profit? Explain.",
+
+              "crypto_research":
+                  "Design a reliable research workflow for discovering "
+                  "consistently profitable Solana memecoin wallets. "
+                  "Include evidence verification and suspicious patterns."
           }
 
           results = {}
 
           for name, prompt in tests.items():
+
               start = time.monotonic()
 
               body = {
                   "messages": [
                       {
                           "role": "system",
-                          "content": "Be precise, concise and evidence-based. Never invent data."
+                          "content": (
+                              "You are a precise financial research "
+                              "assistant. Be concise. Never invent data."
+                          )
                       },
-                      {"role": "user", "content": prompt}
+                      {
+                          "role": "user",
+                          "content": prompt
+                      }
                   ],
                   "temperature": 0,
                   "max_tokens": 256,
@@ -149,30 +313,32 @@ jobs:
                   headers={"Content-Type": "application/json"}
               )
 
-              with urllib.request.urlopen(request, timeout=300) as response:
+              with urllib.request.urlopen(
+                  request, timeout=300
+              ) as response:
                   result = json.load(response)
-
-              elapsed = time.monotonic() - start
 
               results[name] = {
                   "prompt": prompt,
                   "response": result["choices"][0]["message"]["content"],
-                  "elapsed_seconds": round(elapsed, 2),
+                  "elapsed_seconds": round(
+                      time.monotonic() - start, 2
+                  ),
                   "usage": result.get("usage"),
                   "timings": result.get("timings")
               }
 
-              print(name)
               print(json.dumps(results[name], indent=2))
 
-          with open("results/intelligence.json", "w") as f:
-              json.dump(results, f, indent=2)
+              with open("results/intelligence.json", "w") as f:
+                  json.dump(results, f, indent=2)
+
           PY
 
-      - name: Save benchmark results
+      - name: Save benchmark report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: qwen-benchmark-results
+          name: qwen-optimized-benchmark
           path: results/
           retention-days: 7
