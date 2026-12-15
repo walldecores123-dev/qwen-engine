@@ -1,0 +1,56 @@
+import unittest,tempfile,os
+from agent import Store,ledger,normalize,coverage,collect,D,Deferred
+def row(i,buy,usd,amount=1,m='mint',t=1):
+ return dict(id=str(i),signature=str(i),index=0,t=t,w='wallet',m=m,buy=buy,usd=str(usd),amount=str(amount),valid=True)
+class Tests(unittest.TestCase):
+ def test_partial(self):
+  x=ledger([row(1,True,100,2),row(2,False,80,1,t=2)])
+  self.assertEqual(x['realized'],30);self.assertEqual(x['open'],50)
+ def test_duplicate(self):
+  a=row(1,True,100);self.assertEqual(ledger([a,a,row(2,False,120,t=2)])['realized'],20)
+ def test_basis(self):self.assertIn('missing acquisition or transfer basis',ledger([row(2,False,120)])['issues'])
+ def test_big_win(self):
+  x=ledger([row(1,True,1),row(2,False,10000,t=2)])
+  self.assertEqual(x['stress'],0)
+ def test_loss(self):self.assertEqual(ledger([row(1,True,100),row(2,False,90,t=2)])['realized'],-10)
+ def test_open_loss(self):
+  x=ledger([row(1,True,100,m='a'),row(2,False,150,m='a',t=2),row(3,True,500,m='b')])
+  self.assertEqual(x['stress'],-500)
+ def test_precision(self):
+  x=ledger([row(1,True,'0.3','0.3'),row(2,False,'0.1','0.1',t=2),row(3,False,'0.2','0.2',t=3)])
+  self.assertEqual(x['open'],0);self.assertEqual(x['realized'],0)
+ def test_order(self):
+  x=ledger([row(1,True,1),row(2,False,2)])
+  self.assertIn('ambiguous same-second trade order',x['issues'])
+ def test_restart(self):
+  with tempfile.TemporaryDirectory() as d:
+   p=os.path.join(d,'s.db');s=Store(p);s.job('wallet','w',0,86400)
+   j=s.rows('select * from jobs')[0];r=row(1,True,1)
+   s.commit_page(j,[r]);s.commit_page(j,[r]);s.db.close()
+   s=Store(p);self.assertEqual(len(s.rows('select * from trades')),1)
+   self.assertEqual(coverage(s,'w')['days'],1);s.db.close()
+ def test_split(self):
+  s=Store(':memory:');s.job('market','',0,100);j=s.rows('select * from jobs')[0]
+  class C:
+   def gql(self,q):return {'Trading':{'Trades':[None]*500}}
+  collect(s,C(),j)
+  self.assertEqual(len(s.rows("select * from jobs where status='pending'")),2)
+  self.assertEqual(coverage(s,'w')['days'],0)
+ def test_saturation(self):
+  s=Store(':memory:');s.job('market','',0,1)
+  class C:
+   def gql(self,q):return {'Trading':{'Trades':[None]*500}}
+  collect(s,C(),s.rows('select * from jobs')[0])
+  self.assertEqual(s.rows('select status from jobs')[0]['status'],'blocked')
+ def test_rollback(self):
+  s=Store(':memory:');s.job('wallet','w',0,10);j=s.rows('select * from jobs')[0]
+  with self.assertRaises(KeyError):s.commit_page(j,[row(1,True,1),{}])
+  self.assertEqual(len(s.rows('select * from trades')),0)
+  self.assertEqual(s.rows('select status from jobs')[0]['status'],'pending')
+ def test_coverage_overlap(self):
+  s=Store(':memory:')
+  for a,b in [(0,86400),(0,86400),(43200,129600)]:
+   s.job('wallet','w',a,b)
+  s.execute("update jobs set status='complete'")
+  self.assertEqual(coverage(s,'w')['days'],1.5)
+if __name__=='__main__':unittest.main()
