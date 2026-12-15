@@ -1,5 +1,6 @@
 import unittest,tempfile,os
-from agent import Store,ledger,normalize,coverage,collect,D,Deferred
+from agent import Store,Client,ledger,normalize,coverage,collect,D,Deferred
+from unittest.mock import patch
 def row(i,buy,usd,amount=1,m='mint',t=1):
  return dict(id=str(i),signature=str(i),index=0,t=t,w='wallet',m=m,buy=buy,usd=str(usd),amount=str(amount),valid=True)
 class Tests(unittest.TestCase):
@@ -53,4 +54,20 @@ class Tests(unittest.TestCase):
    s.job('wallet','w',a,b)
   s.execute("update jobs set status='complete'")
   self.assertEqual(coverage(s,'w')['days'],1.5)
-if __name__=='__main__':unittest.main()
+
+class BudgetTests(unittest.TestCase):
+ def test_persisted_budget(self):
+  s=Store(':memory:');c=Client(s)
+  c.policy['bq']=(999999,1,1);c.admit('bq')
+  with self.assertRaises(Deferred):c.admit('bq')
+  other=Client(s);other.policy['bq']=(999999,1,1)
+  with self.assertRaises(Deferred):other.admit('bq')
+ def test_blank_configuration(self):
+  with patch.dict(os.environ,{'BITQUERY_PLAN_RPM':'','NVIDIA_PLAN_RPM':''}):
+   self.assertGreater(Client(Store(':memory:')).policy['bq'][0],0)
+ def test_market_identity(self):
+  r={'TradeIndex':1,'TransactionHeader':{'Hash':'tx'},'Pair':{'Token':{'Address':'B'*32},'QuoteToken':{'Address':'So11111111111111111111111111111111111111112'}},'Side':'Buy','Amounts':{'Base':'1','Quote':'2'},'AmountsInUsd':{'Base':'5','Quote':'5'},'Trader':{'Address':'A'*32},'Block':{'Time':'2026-12-15T00:00:00Z'}}
+  a=normalize(r);self.assertTrue(a['valid']);self.assertEqual(a['id'],normalize(r)['id'])
+  r['TradeIndex']=2;self.assertNotEqual(a['id'],normalize(r)['id'])
+if __name__=='__main__':
+unittest.main()
