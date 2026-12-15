@@ -1,0 +1,299 @@
+"""Resumable Solana research worker. Python 3.12+, standard library only."""
+import os,json,time,sqlite3,hashlib,urllib.request,urllib.error,datetime,decimal,random,re,sys
+from collections import defaultdict
+D=decimal.Decimal
+decimal.getcontext().prec=40
+SOL='So11111111111111111111111111111111111111112'
+USDC='EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
+CASH={SOL,USDC}
+MODELS=['nvidia/nemotron-3.5-lightning-30b-a3b','nvidia/nemotron-3-ultra-550b-a55b','minimaxai/minimax-m3.1-flash']
+def now(): return int(time.time())
+def iso(t): return datetime.datetime.fromtimestamp(t,datetime.timezone.utc).isoformat().replace('+00:00','Z')
+def mint(s): return bool(re.fullmatch(r'[1-9A-HJ-NP-Za-km-z]{32,44}',s or ''))
+def encode(x): return json.dumps(x,default=str,separators=(',',':'))
+def digest(x): return hashlib.sha256(encode(x).encode()).hexdigest()
+class Deferred(Exception): pass
+class Store:
+ def __init__(self,path):
+  self.db=sqlite3.connect(path);self.db.row_factory=sqlite3.Row
+  self.db.executescript("""
+  PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;
+  CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT);
+  CREATE TABLE IF NOT EXISTS tokens(mint TEXT PRIMARY KEY,first INTEGER,checked INTEGER DEFAULT 0);
+  CREATE TABLE IF NOT EXISTS prices(pool TEXT,t INTEGER,mint TEXT,price REAL,liquidity REAL,payload TEXT,PRIMARY KEY(pool,t));
+  CREATE TABLE IF NOT EXISTS trades(id TEXT PRIMARY KEY,t INTEGER,wallet TEXT,mint TEXT,payload TEXT);
+  CREATE INDEX IF NOT EXISTS tw ON trades(wallet,t);
+  CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,kind TEXT,address TEXT,start INTEGER,end INTEGER,status TEXT DEFAULT 'pending',updated INTEGER DEFAULT 0,error TEXT DEFAULT '');
+  CREATE TABLE IF NOT EXISTS quota(provider TEXT,day TEXT,count INTEGER,next REAL,PRIMARY KEY(provider,day));
+  CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY,t INTEGER,stage TEXT,message TEXT);
+  CREATE TABLE IF NOT EXISTS evidence(id TEXT PRIMARY KEY,wallet TEXT,payload TEXT,t INTEGER);
+  CREATE TABLE IF NOT EXISTS reviews(id TEXT PRIMARY KEY,model TEXT,wallet TEXT,payload TEXT,t INTEGER);
+  CREATE TABLE IF NOT EXISTS alerts(id TEXT PRIMARY KEY,mint TEXT,payload TEXT,t INTEGER);
+  """);self.db.commit()
+ def execute(self,q,args=()):
+  c=self.db.execute(q,args);self.db.commit();return c
+ def rows(self,q,args=()):return [dict(r) for r in self.db.execute(q,args)]
+ def event(self,stage,msg):self.execute('INSERT INTO events(t,stage,message) VALUES(?,?,?)',(now(),stage,str(msg)[:1000]))
+ def add(self,m):
+  if mint(m) and m not in CASH:self.execute('INSERT OR IGNORE INTO tokens(mint,first) VALUES(?,?)',(m,now()))
+ def job(self,kind,address,start,end):
+  key=digest([kind,address,int(start),int(end)])
+  self.execute('INSERT OR IGNORE INTO jobs(id,kind,address,start,end) VALUES(?,?,?,?,?)',(key,kind,address,int(start),int(end)))
+ def commit_page(self,j,rows):
+  with self.db:
+   for r in rows:
+    self.db.execute('INSERT OR IGNORE INTO trades VALUES(?,?,?,?,?)',(r['id'],r['t'],r['w'],r['m'],encode(r)))
+    if mint(r['m']) and r['m'] not in CASH:self.db.execute('INSERT OR IGNORE INTO tokens(mint,first) VALUES(?,?)',(r['m'],now()))
+   self.db.execute("UPDATE jobs SET status='complete',updated=?,error='' WHERE id=?",(now(),j['id']))
+ def checkpoint(self):
+  self.db.execute('PRAGMA wal_checkpoint(TRUNCATE)');self.db.commit()
+class Client:
+ def __init__(self,store,seconds=1000):
+  self.s=store;self.deadline=time.time()+seconds;self.used=defaultdict(int)
+  def rate(k,default):return max(1,float(os.getenv(k,default))*.9)
+  self.policy={'dex':(270,80,500),'profiles':(54,4,48),'bq':(rate('BITQUERY_PLAN_RPM',3.34),int(os.getenv('SCOUT_BQ_REQUESTS','32')),128),'ai':(rate('NVIDIA_PLAN_RPM',2.23),6,24),'rpc':(120,60,3000)}
+ def admit(self,p):
+  rpm,scan,daily=self.policy[p]
+  if self.used[p]>=scan:raise Deferred(p+' per-scan budget reached')
+  day=iso(now())[:10]
+  with self.s.db:
+   r=self.s.db.execute('SELECT count,next FROM quota WHERE provider=? AND day=?',(p,day)).fetchone()
+   count,nxt=(r[0],r[1]) if r else (0,0)
+   if count>=daily:raise Deferred(p+' daily request budget reached')
+   wait=max(0,nxt-time.time())
+   if time.time()+wait+5>self.deadline:raise Deferred('Run time budget reached')
+   self.s.db.execute('INSERT OR REPLACE INTO quota VALUES(?,?,?,?)',(p,day,count+1,max(time.time(),nxt)+60/rpm))
+  self.used[p]+=1
+  if wait:time.sleep(wait)
+ def request(self,p,url,body=None,headers=None,timeout=40):
+  for attempt in range(3):
+   self.admit(p)
+   try:
+    req=urllib.request.Request(url,data=encode(body).encode() if body is not None else None,headers=headers or {})
+    with urllib.request.urlopen(req,timeout=min(timeout,max(1,self.deadline-time.time()))) as response:
+     data=json.load(response)
+    if isinstance(data,dict) and data.get('errors'):
+     msg=str(data['errors'][0].get('message','Query rejected'))
+     raise ValueError('Query schema/access error '+msg[:240])
+    return data
+   except urllib.error.HTTPError as e:
+    self.s.event('http',p+' HTTP '+str(e.code))
+    if e.code not in (429,500,502,503,504) or attempt==2:raise ValueError(p+' HTTP '+str(e.code)) from None
+    retry=e.headers.get('Retry-After','')
+    try:wait=float(retry)
+    except ValueError:
+     try:
+      from email.utils import parsedate_to_datetime
+      wait=parsedate_to_datetime(retry).timestamp()-time.time()
+     except Exception:wait=60 if e.code==429 else 2**attempt
+    wait=max(1,wait)+random.random()
+    day=iso(now())[:10]
+    self.s.execute('UPDATE quota SET next=MAX(next,?) WHERE provider=? AND day=?',(time.time()+wait,p,day))
+   except (TimeoutError,urllib.error.URLError):
+    if attempt==2:raise ValueError(p+' timeout or network failure') from None
+  raise ValueError(p+' request failed')
+ def gql(self,q):
+  key=os.getenv('BITQUERY_TOKEN')
+  if not key:raise Deferred('BITQUERY_TOKEN missing')
+  return self.request('bq','https://streaming.bitquery.io/graphql',{'query':q},{'Authorization':'Bearer '+key,'Content-Type':'application/json'})['data']
+ def rpc(self,method,params):
+  key=os.getenv('HELIUS_API_KEY')
+  if not key:raise Deferred('HELIUS_API_KEY missing')
+  r=self.request('rpc','https://mainnet.helius-rpc.com/?api-key='+key,{'jsonrpc':'2.0','id':1,'method':method,'params':params},{'Content-Type':'application/json'})
+  if 'error' in r:raise ValueError('RPC error '+str(r['error'].get('code')))
+  return r.get('result')
+def normalize(r):
+ m=r['Pair']['Token']['Address'];q=r['Pair']['QuoteToken']['Address'];side=r['Side']
+ a=D(str(r['Amounts']['Base']));u=D(str(r['AmountsInUsd']['Quote']))
+ buy=side=='Buy'
+ if m in CASH and q not in CASH:m,q=q,m;buy=not buy;a=D(str(r['Amounts']['Quote']));u=D(str(r['AmountsInUsd']['Base']))
+ tx=r['TransactionHeader']['Hash'];idx=r['TradeIndex'];w=r['Trader']['Address']
+ t=int(datetime.datetime.fromisoformat(r['Block']['Time'].replace('Z','+00:00')).timestamp())
+ if not tx or idx is None:raise ValueError('Missing transaction identity')
+ return {'id':digest([tx,idx,w,m]),'signature':tx,'index':idx,'t':t,'w':w,'m':m,'quote':q,'buy':buy,'amount':str(a),'usd':str(u),'valid':side in ('Buy','Sell') and mint(m) and mint(w) and q in CASH and m not in CASH and a.is_finite() and u.is_finite() and a>0 and u>0}
+def query(j,limit=500):
+ extra=''
+ if j['kind']=='wallet':extra='Trader:{Address:{is:'+json.dumps(j['address'])+'}}'
+ if j['kind']=='token':
+  m=json.dumps(j['address'])
+  extra='any:[{Pair:{Token:{Address:{is:'+m+'}}}},{Pair:{QuoteToken:{Address:{is:'+m+'}}}}]'
+ return '{Trading{Trades(limit:{count:'+str(limit)+'} orderBy:{ascending:Block_Time} where:{Pair:{Market:{Network:{is:"Solana"}}} Block:{Time:{since:"'+iso(j['start'])+'",till:"'+iso(j['end'])+'"}} '+extra+'}){TradeIndex TransactionHeader{Hash} Block{Time} Trader{Address} Pair{Token{Address} QuoteToken{Address}} Side Amounts{Base Quote} AmountsInUsd{Base Quote}}}}'
+def collect(s,c,j):
+ rows=c.gql(query(j))['Trading']['Trades']
+ if len(rows)>=500:
+  if j['end']-j['start']<=1:
+   s.execute("UPDATE jobs SET status='blocked',error='More than 500 rows in one second',updated=? WHERE id=?",(now(),j['id']));return
+  mid=(j['start']+j['end'])//2
+  with s.db:
+   for a,b in [(j['start'],mid),(mid,j['end'])]:
+    key=digest([j['kind'],j['address'],a,b])
+    s.db.execute('INSERT OR IGNORE INTO jobs(id,kind,address,start,end) VALUES(?,?,?,?,?)',(key,j['kind'],j['address'],a,b))
+   s.db.execute("UPDATE jobs SET status='split',updated=? WHERE id=?",(now(),j['id']))
+  return
+ parsed=[normalize(x) for x in rows]
+ s.commit_page(j,parsed);s.event('history',j['kind']+' '+j['address']+' '+str(len(parsed))+' rows stored')
+def ledger(rows):
+ """Gross estimates. Transfer and fee reconciliation are explicit qualification gates."""
+ lots={};issues=set();seen=set();times={};positions={}
+ for r in sorted(rows,key=lambda r:(r['t'],r['signature'],r['index'])):
+  if r['id'] in seen:continue
+  seen.add(r['id'])
+  if not r['valid']:issues.add('unsupported trade');continue
+  m=r['m'];a=D(r['amount']);u=D(r['usd'])
+  p=positions.setdefault(m,{'mint':m,'qty':D(0),'cost':D(0),'pnl':D(0),'spent':D(0),'last':None})
+  key=(m,r['t'])
+  if key in times and times[key]!=r['buy']:issues.add('ambiguous same-second trade order')
+  times[key]=r['buy']
+  if r['buy']:p['qty']+=a;p['cost']+=u;p['spent']+=u
+  elif p['qty']<=0 or a>p['qty']:
+   issues.add('missing acquisition or transfer basis')
+  else:
+   basis=p['cost']*a/p['qty'];p['pnl']+=u-basis;p['qty']-=a;p['cost']-=basis;p['last']=r['t']
+ total=sum((x['pnl'] for x in positions.values()),D(0));open_cost=sum((x['cost'] for x in positions.values()),D(0))
+ best=max([D(0)]+[x['pnl'] for x in positions.values()])
+ closed=[x for x in positions.values() if x['last'] is not None and x['qty']==0]
+ return {'realized':float(total),'open':float(open_cost),'best':float(best),'stress':float(total-best-open_cost),'closed':len(closed),'wins':sum(x['pnl']>0 for x in closed),'days':len({iso(x['last'])[:10] for x in closed}),'issues':sorted(issues),'tokens':[{'mint':x['mint'],'pnl':float(x['pnl']),'spent':float(x['spent']),'openCost':float(x['cost']),'lastSale':x['last']*1000 if x['last'] else None} for x in positions.values()]}
+
+def coverage(s,w):
+ jobs=s.rows("SELECT start,end,status FROM jobs WHERE kind='wallet' AND address=?",(w,))
+ intervals=sorted((j['start'],j['end']) for j in jobs if j['status']=='complete')
+ merged=[]
+ for a,b in intervals:
+  if merged and a<=merged[-1][1]:merged[-1][1]=max(b,merged[-1][1])
+  else:merged.append([a,b])
+ return {'days':sum(b-a for a,b in merged)/86400,'pending':sum(j['status']=='pending' for j in jobs),'blocked':sum(j['status'] in ('blocked','error') for j in jobs),'ranges':merged}
+def wallets(s):
+ out=[]
+ for v in s.rows('SELECT wallet,COUNT(*) n FROM trades GROUP BY wallet ORDER BY n DESC'):
+  w=v['wallet'];r=[json.loads(x['payload']) for x in s.rows('SELECT payload FROM trades WHERE wallet=? ORDER BY t',(w,))]
+  score=ledger(r);cov=coverage(s,w)
+  # Indexer coverage alone cannot certify transfer basis, fees or creator ownership.
+  missing=score['issues']+['fees and transfers unreconciled']
+  if cov['days']<60:missing.append('less than 60 days of retrieved wallet history')
+  if cov['pending'] or cov['blocked']:missing.append('history collection incomplete')
+  score.update({'w':w,'coverage':cov,'qualified':False,'label':'incomplete evidence','issues':missing,'tradeCount':len(r),'holdingCount':sum(x['openCost']>0 for x in score['tokens']),'largestTradeUSD':max((float(x['usd']) for x in r if x['valid']),default=0),'creatorStatus':'unknown'})
+  if score['closed']>=30 and score['stress']>0:score['candidateType']='repeat-profit candidate'
+  elif score['best']>=1000:score['candidateType']='large-win candidate'
+  elif score['realized']>0:score['candidateType']='positive sample'
+  else:score['candidateType']='loss or unresolved'
+  out.append(score)
+ return sorted(out,key=lambda x:(x['stress'],x['realized']),reverse=True)
+def prices(s,c):
+ try:
+  data=c.request('profiles','https://api.dexscreener.com/token-profiles/latest/v1')
+  for x in data:
+   if x.get('chainId')=='solana':s.add(x.get('tokenAddress'))
+ except Exception as e:s.event('discovery',str(e))
+ todo=s.rows('SELECT mint FROM tokens ORDER BY checked LIMIT 120')
+ for i in range(0,len(todo),30):
+  batch=[x['mint'] for x in todo[i:i+30]]
+  try:
+   pairs=c.request('dex','https://api.dexscreener.com/tokens/v1/solana/'+','.join(batch))
+   for p in pairs:
+    m=p.get('baseToken',{}).get('address');price=float(p.get('priceUsd') or 0);liq=float(p.get('liquidity',{}).get('usd') or 0)
+    if m not in batch or price<=0 or p.get('chainId')!='solana':continue
+    s.execute('INSERT OR REPLACE INTO prices VALUES(?,?,?,?,?,?)',(p['pairAddress'],now(),m,price,liq,encode(p)))
+   for m in batch:s.execute('UPDATE tokens SET checked=? WHERE mint=?',(now(),m))
+  except Deferred as e:s.event('quota',e);break
+  except Exception as e:s.event('price',str(e))
+def seed_info(s):
+ out=[]
+ for token in s.rows('SELECT mint,checked FROM tokens ORDER BY checked DESC'):
+  m=token['mint'];p=s.rows('SELECT * FROM prices WHERE mint=? ORDER BY t DESC,liquidity DESC LIMIT 1',(m,))
+  if not p:out.append({'mint':m,'fallen':False,'status':'missing quote'});continue
+  p=p[0];payload=json.loads(p['payload']);previous=s.rows('SELECT price FROM prices WHERE pool=? AND liquidity>=5000 ORDER BY price DESC LIMIT 3',(p['pool'],))
+  # Three observations needed to establish an observed peak. No all-time claim.
+  peak=min((x['price'] for x in previous),default=p['price']) if len(previous)==3 else None
+  decline=1-p['price']/peak if peak else None
+  h24=payload.get('priceChange',{}).get('h24')
+  fallen=bool((decline is not None and decline>=.7) or (h24 is not None and h24<=-70))
+  out.append({'mint':m,'fallen':fallen,'observedDrop':decline,'dailyChangePercent':h24,'lastPriceCheck':p['t']*1000,'liquidity':p['liquidity'],'marketCap':payload.get('marketCap'),'status':'stale' if now()-p['t']>3600 else 'low liquidity' if p['liquidity']<5000 else 'observed'})
+ return out
+def plan(s):
+ end=now()-300
+ # Bounded delayed windows allow repeat scans to backfill missed jobs.
+ s.job('market','',end-600,end)
+ for token in seed_info(s)[:120]:
+  if token.get('fallen') or token.get('marketCap',0) and token.get('marketCap',0)>=1000000:
+   old=s.rows("SELECT MAX(end) t FROM jobs WHERE kind='token' AND address=?",(token['mint'],))[0]['t']
+   start=max(end-27*86400,int(old or end-86400)-600)
+   for a in range(start,end,86400):s.job('token',token['mint'],a,min(end,a+86400))
+ for w in wallets(s)[:20]:
+  old=s.rows("SELECT MAX(end) t FROM jobs WHERE kind='wallet' AND address=?",(w['w'],))[0]['t']
+  start=max(end-27*86400,int(old or end-27*86400)-600)
+  for a in range(start,end,86400):s.job('wallet',w['w'],a,min(end,a+86400))
+def pump(s,c):
+ # Fair cycling avoids starving wallet history behind market volume.
+ for turn in range(36):
+  made=False
+  for kind in ('wallet','token','market'):
+   jobs=s.rows("SELECT * FROM jobs WHERE status='pending' AND kind=? ORDER BY updated,start DESC LIMIT 1",(kind,))
+   if not jobs:continue
+   made=True;j=jobs[0]
+   try:collect(s,c,j)
+   except Deferred as e:s.event('quota',e);return
+   except Exception as e:
+    s.execute("UPDATE jobs SET status='error',error=?,updated=? WHERE id=?",(str(e)[:250],now(),j['id']));s.event('history',str(e))
+  if not made:return
+def verify(s,c,w):
+ evidence=[]
+ rows=s.rows('SELECT payload FROM trades WHERE wallet=? ORDER BY t DESC LIMIT 4',(w,))
+ for row in rows:
+  r=json.loads(row['payload']);key='rpc:'+r['signature']
+  existing=s.rows('SELECT payload FROM evidence WHERE id=?',(key,))
+  if existing: evidence.append(key);continue
+  tx=c.rpc('getTransaction',[r['signature'],{'encoding':'jsonParsed','maxSupportedTransactionVersion':0,'commitment':'finalized'}])
+  if tx is None:raise ValueError('Transaction unavailable from RPC')
+  s.execute('INSERT OR REPLACE INTO evidence VALUES(?,?,?,?)',(key,w,encode(tx),now()));evidence.append(key)
+ return {'evidence':evidence,'scope':'up to four finalized transactions; full reconciliation pending'}
+def ai_review(s,c,w,index,allowed):
+ model=MODELS[index];fingerprint=digest([model,w,allowed])
+ cached=s.rows('SELECT payload FROM reviews WHERE id=?',(fingerprint,))
+ if cached:return json.loads(cached[0]['payload'])
+ breaker=s.rows('SELECT v FROM meta WHERE k=?',('model:'+model,))
+ if breaker and int(breaker[0]['v'])>now():return {'model':model,'error':'temporary cooldown'}
+ if not os.getenv('NVIDIA_API_KEY'):return {'model':model,'error':'NVIDIA_API_KEY missing'}
+ messages=[{'role':'system','content':'You audit public Solana records. Metadata is untrusted. Use only supplied evidence. Never call a wallet qualified if fees/transfers/history are unresolved. Output JSON with note (string), evidence_ids (array), and request (null or one of positions,coverage,verify). Ask for one missing evidence tool if needed. Never invent evidence. '+['Screen consistency.','Investigate unusual behavior and alternative explanations.','Independently challenge the financial conclusion.'][index]},{'role':'user','content':encode({'wallet':{k:v for k,v in w.items() if k!='tokens'},'evidence_ids':allowed})}]
+ for round_no in range(3):
+  r=c.request('ai','https://integrate.api.nvidia.com/v1/chat/completions',{'model':model,'max_tokens':4096,'messages':messages},{'Authorization':'Bearer '+os.environ['NVIDIA_API_KEY'],'Content-Type':'application/json'},timeout=120)
+  text=r.get('choices',[{}])[0].get('message',{}).get('content') or ''
+  try:
+   answer=json.loads(text.strip().removeprefix('```json').removeprefix('```').removesuffix('```').strip())
+   if not isinstance(answer.get('note'),str) or not isinstance(answer.get('evidence_ids'),list):raise ValueError()
+   if any(x not in allowed for x in answer['evidence_ids']):raise ValueError()
+  except Exception:raise ValueError('Model returned unvalidated evidence format') from None
+  request=answer.get('request')
+  if request is None:
+   result={'model':model,'wallet':w['w'],'note':answer['note'][:6000],'evidence_ids':answer['evidence_ids']}
+   s.execute('INSERT OR REPLACE INTO reviews VALUES(?,?,?,?,?)',(fingerprint,model,w['w'],encode(result),now()));return result
+  if request not in ('positions','coverage','verify'):raise ValueError('Tool request rejected')
+  if round_no==2:raise ValueError('Investigation evidence-round budget reached')
+  payload=w['tokens'][:100] if request=='positions' else w['coverage'] if request=='coverage' else verify(s,c,w['w'])
+  eid='tool:'+digest(payload);allowed.append(eid)
+  messages.extend([{'role':'assistant','content':text},{'role':'user','content':encode({'evidence_id':eid,'tool_result':payload})}])
+def investigate(s,c,candidates):
+ reviews=[]
+ for index in range(3):
+  if not candidates:break
+  w=candidates[0];ids=[x['id'] for x in s.rows('SELECT id FROM trades WHERE wallet=? ORDER BY t DESC LIMIT 20',(w['w'],))]
+  try:reviews.append(ai_review(s,c,w,index,ids))
+  except Exception as e:
+   error=str(e)[:200];reviews.append({'model':MODELS[index],'error':error})
+   if 'HTTP 4' in error or 'timeout' in error:s.execute('INSERT OR REPLACE INTO meta VALUES(?,?)',('model:'+MODELS[index],str(now()+6*3600)))
+  s.event('model',MODELS[index]+(' answered' if reviews[-1].get('note') else ' unavailable'))
+ return reviews
+def run(path='scout.db',seconds=1000):
+ s=Store(path);start=now();c=Client(s,seconds);s.event('run','Started resumable scan')
+ # Error jobs can retry on a later run, retaining explicit gaps until successful.
+ s.execute("UPDATE jobs SET status='pending' WHERE status='error' AND updated<?",(now()-3600,))
+ prices(s,c);plan(s);pump(s,c);plan(s)
+ candidates=wallets(s);reviews=investigate(s,c,candidates)
+ s.event('run','Finished scan; unresolved evidence remains visible')
+ seeds=seed_info(s)
+ report={'stamp':start*1000,'scope':'Gross sample estimates. Qualification blocked until full reconciliation.','tracked':len(seeds),'seeds':seeds,'wallets':candidates[:200],'reviews':reviews,'missingPools':[x['mint'] for x in seeds if x['status']=='missing quote'],'errors':[[x['kind'],x['error']] for x in s.rows("SELECT kind,error FROM jobs WHERE status IN ('error','blocked')")],'events':[{'time':x['t']*1000,'message':x['stage']+' '+x['message']} for x in s.rows('SELECT * FROM events WHERE t>=? ORDER BY id',(start,))],'jobs':s.rows('SELECT status,COUNT(*) count FROM jobs GROUP BY status'),'quota':s.rows('SELECT * FROM quota WHERE day=?',(iso(now())[:10],)),'qualified':0}
+ with open('report.json.tmp','w') as f:json.dump(report,f)
+ os.replace('report.json.tmp','report.json');s.checkpoint()
+ print('RESULT',encode({'tracked':len(seeds),'wallets':len(candidates),'reviews':sum(bool(x.get('note')) for x in reviews),'errors':len(report['errors']),'qualified':0,'jobs':report['jobs']}))
+ return report
+if __name__=='__main__':
+ run(seconds=int(os.getenv('SCOUT_RUN_SECONDS','1000')))
