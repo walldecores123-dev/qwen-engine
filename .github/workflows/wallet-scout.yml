@@ -1,0 +1,43 @@
+name: Wallet scout
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 */6 * * *'
+permissions:
+  contents: read
+jobs:
+  scout:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      BITQUERY_TOKEN: ${{ secrets.BITQUERY_TOKEN }}
+      NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Calculation checks
+        run: node scout/WalletScout.cjs --test
+      - name: Restore prior observations
+        uses: actions/cache/restore@v4
+        with:
+          path: watch-v2.json
+          key: scout-${{ github.run_id }}
+          restore-keys: scout-
+      - name: Collect and investigate
+        run: node scout/WalletScout.cjs
+      - name: Save observations
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: watch-v2.json
+          key: scout-${{ github.run_id }}
+      - name: Retain report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scout-report-${{ github.run_id }}
+          path: scout-*.json
+          if-no-files-found: ignore
+          retention-days: 30
