@@ -32,6 +32,8 @@ jobs:
         env:
           BITQUERY_TOKEN: ${{ secrets.BITQUERY_TOKEN }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          BITQUERY_PLAN_RPM: ${{ vars.BITQUERY_PLAN_RPM }}
+          NVIDIA_PLAN_RPM: ${{ vars.NVIDIA_PLAN_RPM }}
           SCOUT_KEY: ${{ secrets.SCOUT_STORAGE_KEY }}
         shell: bash
         run: |
