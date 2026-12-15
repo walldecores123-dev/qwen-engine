@@ -1,0 +1,93 @@
+name: Scout resumable validation
+on:
+  push:
+    branches: [wallet-scout-agent]
+    paths: ['scout/agent.py','scout/test_agent.py','.github/workflows/scout-resumable.yml']
+  workflow_dispatch:
+concurrency:
+  group: scout-resumable
+  cancel-in-progress: false
+permissions:
+  contents: read
+  actions: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Accounting and recovery
+        run: python -m unittest discover -s scout -p test_agent.py -v
+      - name: Restore durable snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCOUT_KEY: ${{ secrets.SCOUT_STORAGE_KEY }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key="${SCOUT_KEY:-$NVIDIA_API_KEY}"
+          test -n "$key"
+          prior=$(gh api "repos/${{ github.repository }}/actions/workflows/scout-resumable.yml/runs?branch=wallet-scout-agent&status=success&per_page=1" --jq '.workflow_runs[0].id // empty')
+          if test -n "$prior"; then
+            gh run download "$prior" --repo "${{ github.repository }}" --name scout-state --dir prior
+            gpg --batch --pinentry-mode loopback --passphrase-fd 0 -o scout.db -d prior/scout.db.gpg <<< "$key"
+          fi
+      - name: Live collection and evidence review
+        env:
+          BITQUERY_TOKEN: ${{ secrets.BITQUERY_TOKEN }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          HELIUS_API_KEY: ${{ secrets.HELIUS_API_KEY }}
+          BITQUERY_PLAN_RPM: ${{ vars.BITQUERY_PLAN_RPM }}
+          NVIDIA_PLAN_RPM: ${{ vars.NVIDIA_PLAN_RPM }}
+          SCOUT_RUN_SECONDS: '900'
+          SCOUT_BQ_REQUESTS: '24'
+        run: |
+          umask 077
+          python scout/agent.py >private-run.log 2>&1
+          python - <<'PY'
+          import json
+          r=json.load(open('report.json'))
+          summary=dict(tracked=r['tracked'],wallets=len(r['wallets']),reviews=sum(bool(x.get('note')) for x in r['reviews']),errors=len(r['errors']),jobs=r['jobs'])
+          print('RESULT',json.dumps(summary))
+          if not r['tracked']:raise SystemExit('No tokens collected')
+          for a,b in r['errors']:
+              if 'schema' in b:print('ERROR',b)
+          PY
+      - name: Encrypt checkpoint and report
+        if: always()
+        env:
+          SCOUT_KEY: ${{ secrets.SCOUT_STORAGE_KEY }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key="${SCOUT_KEY:-$NVIDIA_API_KEY}"
+          test -n "$key"
+          python - <<'PY'
+          import sqlite3,os
+          if os.path.exists('scout.db'):
+              c=sqlite3.connect('scout.db')
+              c.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+              c.close()
+          PY
+          for file in scout.db report.json private-run.log; do
+            if test -f "$file"; then
+              gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 --cipher-algo AES256 -c -o "$file.gpg" "$file" <<< "$key"
+            fi
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scout-state
+          path: |
+            scout.db.gpg
+            report.json.gpg
+            private-run.log.gpg
+          retention-days: 90
+          if-no-files-found: error
