@@ -10,9 +10,21 @@ const sum=a=>a.reduce((x,y)=>x+y,0)
 const group=(a,key)=>{const m=new Map()
  for(const x of a){const k=key(x);if(!m.has(k))m.set(k,[]);m.get(k).push(x)}
  return m}
+// Sequential dispatch. Charge every attempt, including retries.
+const budgets = {profiles:[6,2],pairs:[30,8],bitquery:[3,24],nvidia:[2,4]}
+const usage = new Map()
+async function admit(name){
+ const [rpm,max]=budgets[name]
+ const entry=usage.get(name)||{count:0,next:0}
+ if(entry.count>=max)throw Error(name+' scan budget exhausted')
+ const delay=entry.next-Date.now()
+ if(delay>0)await new Promise(resolve=>setTimeout(resolve,delay))
+ usage.set(name,{count:entry.count+1,next:Date.now()+Math.ceil(60000/rpm)})
+}
 async function post(url,key,body){
  if(!key)throw Error('Missing access key')
  for(let i=0;i<3;i++){
+ await admit(url.includes('bitquery.io')?'bitquery':'nvidia')
  const res=await fetch(url,{method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(90000)})
  if((res.status===429||res.status>=500)&&i<2){await new Promise(r=>setTimeout(r,3000*(i+1)));continue}
  if(!res.ok)throw Error('HTTP '+res.status)
@@ -73,6 +85,7 @@ async function review(index,data){
  }catch(e){return {model,error:e.message}}
 }
 async function dex(path){
+ await admit(path.startsWith('token-profiles')?'profiles':'pairs')
  const r=await fetch('https://api.dexscreener.com/'+path,{signal:AbortSignal.timeout(20000)})
  if(!r.ok)throw Error('DEX '+r.status)
  const a=await r.json()
