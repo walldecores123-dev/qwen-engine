@@ -50,8 +50,8 @@ class Store:
 class Client:
  def __init__(self,store,seconds=1000):
   self.s=store;self.deadline=time.time()+seconds;self.used=defaultdict(int)
-  def rate(k,default):return max(1,float(os.getenv(k,default))*.9)
-  self.policy={'dex':(270,80,500),'profiles':(54,4,48),'bq':(rate('BITQUERY_PLAN_RPM',3.34),int(os.getenv('SCOUT_BQ_REQUESTS','32')),128),'ai':(rate('NVIDIA_PLAN_RPM',2.23),6,24),'rpc':(120,60,3000)}
+  def rate(k,default):return max(1,float(os.getenv(k) or default)*.9)
+  self.policy={'dex':(270,80,500),'profiles':(54,4,48),'bq':(rate('BITQUERY_PLAN_RPM',3.34),int(os.getenv('SCOUT_BQ_REQUESTS') or '32'),128),'ai':(rate('NVIDIA_PLAN_RPM',2.23),6,24),'rpc':(120,60,3000)}
  def admit(self,p):
   rpm,scan,daily=self.policy[p]
   if self.used[p]>=scan:raise Deferred(p+' per-scan budget reached')
