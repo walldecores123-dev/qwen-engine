@@ -147,9 +147,13 @@ async function discover(report){
 async function scan(){
  for(const entry of usage.values())entry.count=0
  const stamp=Date.now(), report={stamp,scope:'Sample only. USD estimates before separate fees. No transfer reconciliation.',seeds:[],wallets:[],errors:[],reviews:[]}
+ report.events=[]
+ const event=message=>report.events.push({time:Date.now(),message})
+ event("Market discovery started")
  const save=()=>fs.writeFileSync('scout-'+stamp+'.json',JSON.stringify(report,null,2))
  report.missingPools=[]
  const {db,commit,seeds}=await discover(report)
+ event(report.tracked+" tracked, "+seeds.length+" selected, "+report.missingPools.length+" missing pools")
  save()
  if(!env.BITQUERY_TOKEN){console.log('Watchlist only. Tokens tracked '+report.tracked);return}
  const candidates=new Map()
@@ -166,6 +170,7 @@ async function scan(){
  seed.sample=rows.length;seed.capped=a.length===1000
  seed.dropFromSampleHigh=prices.length?1-prices[0]/Math.max(...prices):null
  report.seeds.push(seed)
+ event("Token "+seed.mint+" • "+rows.length+" eligible rows"+(seed.capped?" • capped":""))
  for(const [w,list] of group(rows,x=>x.w)){
  const s=score(list)
  if(!list.some(x=>!x.b))continue
@@ -182,11 +187,13 @@ async function scan(){
  const prior=ranked.filter(c=>c.priorSeller)
  const pos=(Math.floor(stamp/3600000)*3)%Math.max(1,prior.length)
  const picks=[...new Set([...prior.slice(pos).concat(prior.slice(0,pos)).slice(0,3),...ranked])].slice(0,10)
+ event("Selected "+picks.length+" of "+candidates.size+" seller candidates")
  for(const c of picks){
  try{
  const a=await trades({pair:'',wallet:'Trader:{Address:{is:"'+c.w+'"}}'},27*1440,2000)
  if(!a.length||a.some(x=>x.w!==c.w))throw Error('Invalid wallet response')
  report.wallets.push({...c,...score(a,a.length===2000)})
+ event("Wallet "+c.w+" • "+a.length+" trades • "+report.wallets.at(-1).label)
  }catch(e){report.errors.push([c.w,e.message])}
  save()
  }
@@ -194,14 +201,17 @@ async function scan(){
  save()
  if(env.NVIDIA_API_KEY&&report.wallets.length){
  const brief={seeds:report.seeds,wallets:report.wallets.map(({tokens,...x})=>x)}
- const first=await review(0,brief);report.reviews.push(first)
+ const investigate=async(i,input)=>{event("Requested "+models[i]);save();const result=await review(i,input);event(models[i]+(result.note?" answered":" unavailable"));return result}
+ const first=await investigate(0,brief);report.reviews.push(first)
  const top=report.wallets.find(x=>x.label==='repeat candidate'||x.realized>=1000)||report.wallets[0]
  if(top){
  const detail={...brief,case:{...top,tokens:top.tokens.slice(0,40)}}
- for(const i of [1,2])report.reviews.push(await review(i,detail))
+ for(const i of [1,2])report.reviews.push(await investigate(i,detail))
  }else if(first.error)report.reviews.push(await review(2,brief))
  save()
  }
+ event("Scan finished • "+report.errors.length+" data errors • "+report.reviews.filter(x=>x.note).length+" reviews received")
+ save()
  console.log('scout-'+stamp+'.json')
  console.table(report.wallets.map(({w,label,realized,stress})=>({w,label,realized,stress})))
  if(report.errors.length||!report.wallets.length)console.warn('Incomplete scan. See report.',report.errors)
