@@ -2,7 +2,7 @@ name: Scout integration checks
 on:
   push:
     branches: [wallet-scout-agent]
-    paths: ['scout/WalletScout.cjs', '.github/workflows/scout-check.yml']
+    paths: ['.github/workflows/scout-check.yml']
 permissions:
   contents: read
 jobs:
@@ -37,3 +37,21 @@ jobs:
           for key in BITQUERY_TOKEN NVIDIA_API_KEY; do
             if [[ -n "${!key}" ]]; then echo "$key configured"; else echo "$key missing"; fi
           done
+          node <<'JS'
+          const src=require('fs').readFileSync('scout/WalletScout.cjs','utf8').split('main().catch')[0]
+          const api=Function('require',src+';return {models,trades}')(require)
+          async function check(){
+            try{const rows=await api.trades({pair:'',wallet:''},30,20);console.log('BQ rows',rows.length,rows.filter(r=>r.valid).length)}
+            catch(e){console.log('BQ status',e.message.replace(/[^a-zA-Z0-9 ._-]/g,' ').replace(/[A-Za-z0-9_-]{20,}/g,'redacted').slice(0,140))}
+          }
+          async function ai(){
+            for(const model of api.models){
+              try{
+                const r=await fetch('https://integrate.api.nvidia.com/v1/chat/completions',{method:'POST',headers:{Authorization:'Bearer '+process.env.NVIDIA_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({model,messages:[{role:'user',content:'Reply only OK'}],max_tokens:512}),signal:AbortSignal.timeout(60000)})
+                console.log('AI status',model,r.status,r.ok&&!!(await r.json()).choices?.[0]?.message?.content?.trim())
+              }catch{console.log('AI status',model,'unavailable')}
+              if(model!==api.models.at(-1))await new Promise(r=>setTimeout(r,30000))
+            }
+          }
+          Promise.all([check(),ai()]).catch(()=>process.exitCode=1)
+          JS
