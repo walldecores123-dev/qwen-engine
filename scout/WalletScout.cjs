@@ -145,6 +145,7 @@ async function discover(report){
  return {db,commit,seeds:chosen.map(mint=>{const h=db[mint];return {mint,fallen:!!h.fallen,observedDrop:h.drop,dailyChangePercent:h.daily,lastPriceCheck:h.checked}})}
 }
 async function scan(){
+ for(const entry of usage.values())entry.count=0
  const stamp=Date.now(), report={stamp,scope:'Sample only. USD estimates before separate fees. No transfer reconciliation.',seeds:[],wallets:[],errors:[],reviews:[]}
  const save=()=>fs.writeFileSync('scout-'+stamp+'.json',JSON.stringify(report,null,2))
  report.missingPools=[]
