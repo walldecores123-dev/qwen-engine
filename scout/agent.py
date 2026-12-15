@@ -246,6 +246,41 @@ def verify(s,c,w):
   if tx is None:raise ValueError('Transaction unavailable from RPC')
   s.execute('INSERT OR REPLACE INTO evidence VALUES(?,?,?,?)',(key,w,encode(tx),now()));evidence.append(key)
  return {'evidence':evidence,'scope':'up to four finalized transactions; full reconciliation pending'}
+
+def verify_history(s,c,w):
+ """Persist finalized wallet signatures and token-account discovery. Does not claim completeness of unknown closed accounts."""
+ prefix='rpc-history:'+w
+ state_row=s.rows('SELECT payload FROM evidence WHERE id=?',(prefix,))
+ state=json.loads(state_row[0]['payload']) if state_row else {'addresses':[w],'address_index':0,'before':None,'transactions':0,'done':False,'scope_start':now()-60*86400}
+ if state['done']:return state
+ if not state.get('accounts_discovered'):
+  accounts=[]
+  for program in ('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA','TokenzQdBNbLqP5VEhdkAS6EPFhXjEB2nFPxZqR9Cz'):
+   result=c.rpc('getTokenAccountsByOwner',[w,{'programId':program},{'encoding':'jsonParsed','commitment':'finalized'}])
+   accounts.extend(x['pubkey'] for x in result['value'])
+  state['addresses']=list(dict.fromkeys([w]+accounts));state['accounts_discovered']=True
+ address=state['addresses'][state['address_index']]
+ config={'limit':100,'commitment':'finalized'}
+ if state['before']:config['before']=state['before']
+ signatures=c.rpc('getSignaturesForAddress',[address,config])
+ reached=False
+ for item in signatures:
+  if item.get('blockTime') is None:raise ValueError('RPC history contains unknown block time')
+  if item['blockTime']<state['scope_start']:reached=True;break
+  signature=item['signature'];key='rpc:'+signature
+  if not s.rows('SELECT id FROM evidence WHERE id=?',(key,)):
+   tx=c.rpc('getTransaction',[signature,{'encoding':'jsonParsed','maxSupportedTransactionVersion':0,'commitment':'finalized'}])
+   if tx is None:raise ValueError('RPC history transaction missing')
+   s.execute('INSERT OR REPLACE INTO evidence VALUES(?,?,?,?)',(key,w,encode(tx),now()))
+  state['transactions']+=1;state['before']=signature
+  s.execute('INSERT OR REPLACE INTO evidence VALUES(?,?,?,?)',(prefix,w,encode(state),now()))
+ if reached or not signatures:
+  state['address_index']+=1;state['before']=None
+  if state['address_index']>=len(state['addresses']):state['done']=True
+ state['limits']='Current token accounts and wallet. Closed account discovery and ledger reconciliation still required.'
+ s.execute('INSERT OR REPLACE INTO evidence VALUES(?,?,?,?)',(prefix,w,encode(state),now()))
+ return state
+
 def ai_review(s,c,w,index,allowed):
  model=MODELS[index];fingerprint=digest([model,w,allowed])
  cached=s.rows('SELECT payload FROM reviews WHERE id=?',(fingerprint,))
@@ -287,7 +322,13 @@ def run(path='scout.db',seconds=1000):
  # Error jobs can retry on a later run, retaining explicit gaps until successful.
  s.execute("UPDATE jobs SET status='pending' WHERE status='error' AND updated<?",(now()-3600,))
  prices(s,c);plan(s);pump(s,c);plan(s)
- candidates=wallets(s);reviews=investigate(s,c,candidates)
+ candidates=wallets(s)
+ if candidates and os.getenv('HELIUS_API_KEY'):
+  try:
+   state=verify_history(s,c,candidates[0]['w']);s.event('rpc',str(state['transactions'])+' transactions archived')
+  except Exception as e:s.event('rpc',str(e))
+ elif candidates:s.event('rpc','HELIUS_API_KEY missing; reconciliation unavailable')
+ reviews=investigate(s,c,candidates)
  s.event('run','Finished scan; unresolved evidence remains visible')
  seeds=seed_info(s)
  report={'stamp':start*1000,'scope':'Gross sample estimates. Qualification blocked until full reconciliation.','tracked':len(seeds),'seeds':seeds,'wallets':candidates[:200],'reviews':reviews,'missingPools':[x['mint'] for x in seeds if x['status']=='missing quote'],'errors':[[x['kind'],x['error']] for x in s.rows("SELECT kind,error FROM jobs WHERE status IN ('error','blocked')")],'events':[{'time':x['t']*1000,'message':x['stage']+' '+x['message']} for x in s.rows('SELECT * FROM events WHERE t>=? ORDER BY id',(start,))],'jobs':s.rows('SELECT status,COUNT(*) count FROM jobs GROUP BY status'),'quota':s.rows('SELECT * FROM quota WHERE day=?',(iso(now())[:10],)),'qualified':0}
