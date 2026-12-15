@@ -1,0 +1,39 @@
+name: Scout integration checks
+on:
+  push:
+    branches: [wallet-scout-agent]
+    paths: ['scout/WalletScout.cjs', '.github/workflows/scout-check.yml']
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Wallet accounting
+        run: node scout/WalletScout.cjs --test
+      - name: Live public discovery
+        run: |
+          node scout/WalletScout.cjs
+          node <<'JS'
+          const fs=require('fs')
+          const watch=JSON.parse(fs.readFileSync('watch-v2.json'))
+          const n=Object.values(watch).filter(h=>h.samples?.length).length
+          console.log('Tracked',Object.keys(watch).length,'priced',n)
+          if(!n)throw Error('No live price samples')
+          JS
+      - name: Provider configuration
+        if: always()
+        env:
+          BITQUERY_TOKEN: ${{ secrets.BITQUERY_TOKEN }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+        run: |
+          for key in BITQUERY_TOKEN NVIDIA_API_KEY; do
+            if [[ -n "${!key}" ]]; then echo "$key configured"; else echo "$key missing"; fi
+          done
