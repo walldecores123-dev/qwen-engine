@@ -1,7 +1,7 @@
 'use strict'
 // WalletScoutV2.cjs | Node 20+ | public data only
 const fs=require('node:fs'), env=process.env
-const models=['nvidia/nemotron-3.5-lightning-30b-a3b','nvidia/nemotron-3-ultra-550b-a55b','mistralai/mistral-large-4-1t-a52b']
+const models=['nvidia/nemotron-3.5-lightning-30b-a3b','nvidia/nemotron-3-ultra-550b-a55b','minimaxai/minimax-m3.1-flash']
 const sol='So11111111111111111111111111111111111111112'
 const usdc='EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
 const cash=new Set([sol,usdc])
@@ -11,7 +11,8 @@ const group=(a,key)=>{const m=new Map()
  for(const x of a){const k=key(x);if(!m.has(k))m.set(k,[]);m.get(k).push(x)}
  return m}
 // Sequential dispatch. Charge every attempt, including retries.
-const budgets = {profiles:[6,2],pairs:[30,8],bitquery:[3,24],nvidia:[2,4]}
+const configuredRate=(key,fallback)=>{const v=Number(env[key]);return v>0&&Number.isFinite(v)?Math.max(1,Math.floor(v*.9)):fallback}
+const budgets = {profiles:[54,2],pairs:[270,8],bitquery:[configuredRate('BITQUERY_PLAN_RPM',3),24],nvidia:[configuredRate('NVIDIA_PLAN_RPM',2),6]}
 const usage = new Map()
 async function admit(name){
  const [rpm,max]=budgets[name]
@@ -26,6 +27,13 @@ async function post(url,key,body){
  for(let i=0;i<3;i++){
  await admit(url.includes('bitquery.io')?'bitquery':'nvidia')
  const res=await fetch(url,{method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(90000)})
+ if(res.status===429){
+ const bucket=url.includes('bitquery.io')?'bitquery':'nvidia'
+ const retry=res.headers.get('retry-after')
+ const seconds=Number(retry)
+ const wait=retry?(Number.isFinite(seconds)?seconds*1000:Date.parse(retry)-Date.now()):60000
+ usage.get(bucket).next=Math.max(usage.get(bucket).next,Date.now()+Math.max(1000,Number.isFinite(wait)?wait:60000))
+}
  if((res.status===429||res.status>=500)&&i<2){await new Promise(r=>setTimeout(r,3000*(i+1)));continue}
  if(!res.ok)throw Error('HTTP '+res.status)
  const d=await res.json()
