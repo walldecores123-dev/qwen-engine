@@ -1,16 +1,21 @@
 # Solana wallet scout
 
-This branch adds a scheduled research collector to the existing Qwen benchmark repository.
+[Runs and downloads](https://github.com/walldecores123-dev/qwen-engine/actions/workflows/wallet-scout.yml) · [Full architecture and outstanding work](BUILD-GUIDE.md)
 
-## Setup
+The Actions job runs at 00:17, 06:17, 12:17 and 18:17 UTC on main. Run manually from Actions if needed. Pushes changing wallet-scout.yml on main or the scout branch also start a scan. This is periodic research, not a continuously connected listener.
 
-In GitHub repository Settings > Secrets and variables > Actions, add:
-- `BITQUERY_TOKEN` with access to the Solana Trading.Trades API.
-- `NVIDIA_API_KEY` for the selected hosted models.
+Set BITQUERY_TOKEN and NVIDIA_API_KEY as Actions secrets. Prefer setting SCOUT_STORAGE_KEY to a long random passphrase before the first main run. When absent the workflow uses the NVIDIA secret as the GPG passphrase. Keep the original passphrase privately for decryption. A changed passphrase cannot unlock existing snapshots. Before rotating, download and decrypt the last snapshot, migrate the cache, or explicitly clear watch3 caches to restart history. Never commit unencrypted reports. The public repository only needs aggregate counts.
 
-Run the Wallet scout workflow manually from Actions after merging this branch. Scheduled workflows run on the default branch. It runs every six hours. The first run starts a watchlist. Later runs compare prices to prior observations and review tokens that decline 70% from an observed high or 70% over 24 hours. Reports are downloadable Actions artifacts. The watchlist uses the Actions cache and can be evicted. It is not durable long-term storage.
+Download the run artifact and extract locally. With GnuPG installed run:
 
-The collector calls DEX Screener for token profiles and pair snapshots, Bitquery for sample trades, and NVIDIA for narrative review. A missing Bitquery key allows price monitoring only. Missing NVIDIA key skips model review.
+```powershell
+gpg --output report.json --decrypt report.gpg
+gpg --output watch.json --decrypt watch.gpg
+```
+
+Enter the corresponding passphrase in the GPG prompt. Reports contain trader addresses, sample calculations, model reviews and errors. Watch snapshots hold recent pool observations and selected sellers. Cache eviction resets automatic history. Artifacts expire after 30 days. The first branch cache is separate from main.
+
+The live authentication check returned trades and answers from both Nemotron models. The selected Mistral endpoint returned HTTP 410. Missing reviews are recorded. Never infer independent agreement from the other models. A green workflow indicates job execution. Inspect counts and warnings for partial data.
 
 ## Research limitations
 
