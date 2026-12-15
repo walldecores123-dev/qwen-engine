@@ -22,3 +22,10 @@ The live authentication check returned trades and answers from both Nemotron mod
 This is a sampled scout, not a complete historical ledger or certified profit ranking. Bitquery queries have row limits and require the appropriate account access. Gross average-cost estimates omit network fees, tips, cross-wallet transfers, pre-existing inventory, price impact, and unsupported routes. A 24-hour price fall may be relative to a different pool. Creator linkage and wallet ownership need additional on-chain verification. The AI outputs are advisory.
 
 Before using results for decisions, complete pagination and reconciliation of the full wallet history, durable storage, Helius verification, independent PnL checks, and live endpoint validation. Do not interpret `repeat candidate` as verified profitability.
+
+## Reviewer and request pacing update
+MiniMax M3.1 Flash replaces the unavailable Mistral endpoint as independent reviewer. Its provider model card describes agent workflows and long-context reasoning. There is no crypto-forensics accuracy benchmark here. Validate claims against transaction evidence.
+
+DEX profiles run at up to 54 RPM and token snapshots at 270 RPM, both 90% of published endpoint ceilings. Actual demand is lower. Set repository variables BITQUERY_PLAN_RPM and NVIDIA_PLAN_RPM to verified account ceilings. The collector uses 90% of those values. Until configured, pacing remains 3 and 2 RPM respectively. Retry-After is honoured. Per-pass request budgets remain 24 for Bitquery and 6 for NVIDIA. An increased RPM does not increase monthly points or guarantee faster model responses.
+
+The scout finds sellers and checks up to 2000 rows over 27 days. Its ten-position, five-sale-day label is preliminary. The build guide's 30 closed positions, 60 days, fee and transfer reconciliation, independent-token assessment and future observation criteria are not implemented. Do not present the label as final qualification.
