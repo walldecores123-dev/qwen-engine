@@ -34,14 +34,19 @@ class Tests(unittest.TestCase):
   s=Store(':memory:');s.job('market','',0,100);j=s.rows('select * from jobs')[0]
   class C:
    def gql(self,q):return {'Trading':{'Trades':[None]*500}}
-  collect(s,C(),j)
+  with patch('agent.normalize',side_effect=[row(i,True,1,m='B'*32) for i in range(500)]):
+   collect(s,C(),j)
+  self.assertEqual(len(s.rows('select * from trades')),500)
+  self.assertEqual(len(s.rows('select * from tokens')),1)
   self.assertEqual(len(s.rows("select * from jobs where status='pending'")),2)
   self.assertEqual(coverage(s,'w')['days'],0)
  def test_saturation(self):
   s=Store(':memory:');s.job('market','',0,1)
   class C:
    def gql(self,q):return {'Trading':{'Trades':[None]*500}}
-  collect(s,C(),s.rows('select * from jobs')[0])
+  with patch('agent.normalize',side_effect=[row(i,True,1) for i in range(500)]):
+   collect(s,C(),s.rows('select * from jobs')[0])
+  self.assertEqual(len(s.rows('select * from trades')),500)
   self.assertEqual(s.rows('select status from jobs')[0]['status'],'blocked')
  def test_rollback(self):
   s=Store(':memory:');s.job('wallet','w',0,10);j=s.rows('select * from jobs')[0]
@@ -70,4 +75,5 @@ class BudgetTests(unittest.TestCase):
   a=normalize(r);self.assertTrue(a['valid']);self.assertEqual(a['id'],normalize(r)['id'])
   r['TradeIndex']=2;self.assertNotEqual(a['id'],normalize(r)['id'])
 if __name__=='__main__':
-unittest.main()
+ unittest.main()
+
