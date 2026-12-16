@@ -39,12 +39,12 @@ class Store:
  def job(self,kind,address,start,end):
   key=digest([kind,address,int(start),int(end)])
   self.execute('INSERT OR IGNORE INTO jobs(id,kind,address,start,end) VALUES(?,?,?,?,?)',(key,kind,address,int(start),int(end)))
- def commit_page(self,j,rows):
+ def commit_page(self,j,rows,status='complete',error=''):
   with self.db:
    for r in rows:
     self.db.execute('INSERT OR IGNORE INTO trades VALUES(?,?,?,?,?)',(r['id'],r['t'],r['w'],r['m'],encode(r)))
     if mint(r['m']) and r['m'] not in CASH:self.db.execute('INSERT OR IGNORE INTO tokens(mint,first) VALUES(?,?)',(r['m'],now()))
-   self.db.execute("UPDATE jobs SET status='complete',updated=?,error='' WHERE id=?",(now(),j['id']))
+   self.db.execute('UPDATE jobs SET status=?,updated=?,error=? WHERE id=?',(status,now(),error,j['id']))
  def checkpoint(self):
   self.db.execute('PRAGMA wal_checkpoint(TRUNCATE)');self.db.commit()
 class Client:
@@ -69,7 +69,7 @@ class Client:
   for attempt in range(3):
    self.admit(p)
    try:
-    req=urllib.request.Request(url,data=encode(body).encode() if body is not None else None,headers=headers or {})
+    req=urllib.request.Request(url,data=encode(body).encode() if body is not None else None,headers={'User-Agent':'SolanaScout/1.0','Accept':'application/json',**(headers or {})})
     with urllib.request.urlopen(req,timeout=min(timeout,max(1,self.deadline-time.time()))) as response:
      data=json.load(response)
     if isinstance(data,dict) and data.get('errors'):
@@ -120,7 +120,14 @@ def query(j,limit=500):
  return '{Trading{Trades(limit:{count:'+str(limit)+'} orderBy:{ascending:Block_Time} where:{Pair:{Market:{Network:{is:"Solana"}}} Block:{Time:{since:"'+iso(j['start'])+'",till:"'+iso(j['end'])+'"}} '+extra+'}){TradeIndex TransactionHeader{Hash} Block{Time} Trader{Address} Pair{Token{Address} QuoteToken{Address}} Side Amounts{Base Quote} AmountsInUsd{Base Quote}}}}'
 def collect(s,c,j):
  rows=c.gql(query(j))['Trading']['Trades']
+ parsed=[normalize(x) for x in rows]
+ if any(r['t']<j['start'] or r['t']>j['end'] for r in parsed):
+  raise ValueError('Provider returned trades outside requested time window')
+ if j['kind']=='wallet' and any(r['w']!=j['address'] for r in parsed):
+  raise ValueError('Provider returned a different wallet')
  if len(rows)>=500:
+  # Save discovery evidence, but never count a saturated page as complete history.
+  s.commit_page(j,parsed,status='pending')
   if j['end']-j['start']<=1:
    s.execute("UPDATE jobs SET status='blocked',error='More than 500 rows in one second',updated=? WHERE id=?",(now(),j['id']));return
   mid=(j['start']+j['end'])//2
@@ -130,7 +137,6 @@ def collect(s,c,j):
     s.db.execute('INSERT OR IGNORE INTO jobs(id,kind,address,start,end) VALUES(?,?,?,?,?)',(key,j['kind'],j['address'],a,b))
    s.db.execute("UPDATE jobs SET status='split',updated=? WHERE id=?",(now(),j['id']))
   return
- parsed=[normalize(x) for x in rows]
  s.commit_page(j,parsed);s.event('history',j['kind']+' '+j['address']+' '+str(len(parsed))+' rows stored')
 def ledger(rows):
  """Gross estimates. Transfer and fee reconciliation are explicit qualification gates."""
@@ -338,3 +344,4 @@ def run(path='scout.db',seconds=1000):
  return report
 if __name__=='__main__':
  run(seconds=int(os.getenv('SCOUT_RUN_SECONDS','1000')))
+
