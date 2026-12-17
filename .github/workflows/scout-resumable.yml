@@ -1,14 +1,16 @@
 name: Scout resumable validation
 on:
   push:
-    branches: [wallet-scout-agent]
-    paths: ['scout/agent.py','scout/test_agent.py','.github/workflows/scout-resumable.yml']
+    branches: [main, wallet-scout-agent]
+    paths: ['scout/**','.github/workflows/scout-resumable.yml']
   workflow_dispatch:
+  schedule:
+    - cron: '17 */6 * * *'
 concurrency:
   group: scout-resumable
   cancel-in-progress: false
 permissions:
-  contents: read
+  contents: write
   actions: read
 jobs:
   check:
@@ -22,7 +24,12 @@ jobs:
         with:
           python-version: '3.12'
       - name: Accounting and recovery
-        run: python -m unittest discover -s scout -p test_agent.py -v
+        run: python -m unittest discover -s scout -p 'test_*.py' -v
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Dashboard contract and JavaScript checks
+        run: node scout/test_dashboard.cjs
       - name: Restore durable snapshot
         env:
           GH_TOKEN: ${{ github.token }}
@@ -52,17 +59,19 @@ jobs:
           HELIUS_API_KEY: ${{ secrets.HELIUS_API_KEY }}
           BITQUERY_PLAN_RPM: ${{ vars.BITQUERY_PLAN_RPM }}
           NVIDIA_PLAN_RPM: ${{ vars.NVIDIA_PLAN_RPM }}
-          SCOUT_RUN_SECONDS: '900'
+          SCOUT_RUN_SECONDS: '600'
           SCOUT_BQ_REQUESTS: '24'
         run: |
           umask 077
-          python scout/agent.py >private-run.log 2>&1
+          python -u scout/agent.py >private-run.log 2>&1
           python - <<'PY'
           import json
           r=json.load(open('report.json'))
-          summary=dict(tracked=r['tracked'],wallets=len(r['wallets']),reviews=sum(bool(x.get('note')) for x in r['reviews']),errors=len(r['errors']),jobs=r['jobs'])
+          summary=dict(tracked=r['tracked'],wallets=r['totalWallets'],selected=r['selectedWallets'],qualified=r['qualified'],research=r['researchStatus'],reviews=sum(bool(x.get('note')) for x in r['reviews']),errors=len(r['errors']),jobs=r['jobs'])
           print('RESULT',json.dumps(summary))
           if not r['tracked']:raise SystemExit('No tokens collected')
+          if r['researchStatus'] != 'complete':print('::warning::Research is partial; inspect status and evidence gates.')
+          for h in r['health']:print('HEALTH',json.dumps(h))
           for a,b in r['errors']:
               if 'schema' in b:print('ERROR',b)
           PY
@@ -99,3 +108,11 @@ jobs:
           retention-days: 90
           if-no-files-found: error
 
+
+      - name: Publish aggregate telemetry
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPOSITORY: ${{ github.repository }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: python scout/publish_status.py

@@ -1,72 +1,10 @@
-name: Wallet scout
+name: Legacy wallet scout (retired)
 on:
   workflow_dispatch:
-  push:
-    branches: [main, wallet-scout-agent]
-    paths: ['.github/workflows/wallet-scout.yml']
-  schedule:
-    - cron: '17 */6 * * *'
-concurrency:
-  group: wallet-scout
-  cancel-in-progress: false
 permissions:
   contents: read
 jobs:
-  scout:
+  retired:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - run: node scout/WalletScout.cjs --test
-      - uses: actions/cache/restore@v4
-        with:
-          path: watch.gpg
-          key: watch3-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: watch3-
-      - name: Collect and encrypt
-        env:
-          BITQUERY_TOKEN: ${{ secrets.BITQUERY_TOKEN }}
-          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
-          BITQUERY_PLAN_RPM: ${{ vars.BITQUERY_PLAN_RPM }}
-          NVIDIA_PLAN_RPM: ${{ vars.NVIDIA_PLAN_RPM }}
-          SCOUT_KEY: ${{ secrets.SCOUT_STORAGE_KEY }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          umask 077
-          key="${SCOUT_KEY:-$NVIDIA_API_KEY}"
-          test -n "$key"
-          if test -f watch.gpg; then
-            gpg --batch --pinentry-mode loopback --passphrase-fd 0 -o watch-v2.json -d watch.gpg <<< "$key"
-          fi
-          node scout/WalletScout.cjs >run.log 2>&1
-          seal() {
-            gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 --cipher-algo AES256 -o "$2" -c "$1" <<< "$key"
-          }
-          seal watch-v2.json watch.gpg
-          seal scout-*.json report.gpg
-          node <<'JS'
-          const fs=require('fs')
-          const r=JSON.parse(fs.readFileSync(fs.readdirSync('.').find(f=>/^scout-\d+.json$/.test(f))))
-          const summary={tracked:r.tracked,seeds:r.seeds.length,wallets:r.wallets.length,reviews:r.reviews.filter(x=>x.note).length,errors:r.errors.length}
-          console.log('Scout totals',JSON.stringify(summary))
-          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,JSON.stringify(summary))
-          if(!r.tracked)process.exitCode=1
-          if(!summary.wallets||summary.reviews<3||summary.errors)console.log('::warning::Partial coverage. Check encrypted report.')
-          JS
-      - uses: actions/cache/save@v4
-        with:
-          path: watch.gpg
-          key: watch3-${{ github.run_id }}-${{ github.run_attempt }}
-      - uses: actions/upload-artifact@v4
-        with:
-          name: scout-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            report.gpg
-            watch.gpg
-          retention-days: 30
+      - run: echo 'Use Scout resumable validation. Legacy collection has been retired to avoid duplicate work.'

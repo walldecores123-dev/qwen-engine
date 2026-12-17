@@ -29,7 +29,8 @@ class Tests(unittest.TestCase):
    j=s.rows('select * from jobs')[0];r=row(1,True,1)
    s.commit_page(j,[r]);s.commit_page(j,[r]);s.db.close()
    s=Store(p);self.assertEqual(len(s.rows('select * from trades')),1)
-   self.assertEqual(coverage(s,'w')['days'],1);s.db.close()
+   with patch('agent.now',return_value=86400+300):self.assertEqual(coverage(s,'w')['days'],1)
+   s.db.close()
  def test_split(self):
   s=Store(':memory:');s.job('market','',0,100);j=s.rows('select * from jobs')[0]
   class C:
@@ -58,7 +59,7 @@ class Tests(unittest.TestCase):
   for a,b in [(0,86400),(0,86400),(43200,129600)]:
    s.job('wallet','w',a,b)
   s.execute("update jobs set status='complete'")
-  self.assertEqual(coverage(s,'w')['days'],1.5)
+  with patch('agent.now',return_value=2*86400+300):self.assertEqual(coverage(s,'w')['days'],1.5)
 
 class BudgetTests(unittest.TestCase):
  def test_persisted_budget(self):

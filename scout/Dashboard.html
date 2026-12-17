@@ -1,76 +1,62 @@
-<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Scout / Solana operations</title>
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Solana Scout — research operations</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#090f17;color:#ecf1fa;font:14px/1.55 system-ui,sans-serif;--m:#98a9c0;--g:#61e5bd;--l:#253244}main{max-width:1420px;margin:auto;padding:24px 4%}header,.row,nav{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{border-bottom:1px solid var(--l);padding-bottom:20px}strong{font-size:18px;letter-spacing:2px}i{color:var(--g);font-style:normal}.sp{flex:1}small,p,summary{color:var(--m)}small{font-size:12px}button,input,.btn,select{background:#172332;color:inherit;border:1px solid #32445a;border-radius:8px;padding:10px 14px;font:inherit;cursor:pointer}a{color:var(--g);text-decoration:none}.btn,.on{background:var(--g);color:#07251c;font-weight:650}h1{font-size:clamp(25px,4vw,36px);letter-spacing:-1px;margin:26px 0 2px}h2{font-size:16px;margin:0 0 12px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:12px;margin:18px 0}article,section{background:#101a27;border:1px solid var(--l);border-radius:13px;padding:18px;overflow:auto}b{font-weight:600}article b{font-size:26px;display:block;margin:5px 0;font-variant-numeric:tabular-nums}nav{margin:18px 0 12px;gap:6px}nav button{border:none}table{border-collapse:collapse;width:100%;text-align:left;white-space:nowrap}td,th{border-bottom:1px solid var(--l);padding:12px 10px}th{font-size:12px;color:var(--m)}summary{cursor:pointer}details{padding:12px 0;border-bottom:1px solid var(--l)}.bad{color:#ffad88}.good{color:var(--g)}pre,code{font:13px/1.8 Consolas,monospace;overflow-wrap:anywhere;white-space:pre-wrap}pre{background:#050a11;color:#bcd3eb;padding:16px;max-height:360px;overflow:auto;border-radius:8px}#terminal{margin-top:16px}input{max-width:100%}.bar{background:#26384b;height:5px;border-radius:4px;margin-top:8px;overflow:hidden}.bar div{background:var(--g);height:100%}#status{color:#ffd28d}p{margin:6px 0 12px}footer{padding:18px 0;color:var(--m)}@media(max-width:600px){.grid{grid-template-columns:1fr 1fr}article,section{padding:11px}button,.btn{padding:8px}article b{font-size:20px}}
-</style><main>
-<header><strong><i>◩</i> SCOUT</strong><small>SOLANA / RESEARCH</small><span class=sp></span><a id=run target=_blank rel=noopener>GitHub run ↗</a><button id=refresh>Refresh</button><label class=btn>Import files<input hidden type=file multiple id=files accept=".json,.txt,.log,.jsonl"></label></header>
-<div class=row><h1>Agent operations</h1><span class=sp></span><span id=status></span></div><p id=sync></p>
-<div id=cards class=grid></div><div class=row><small id=source></small><span class=sp></span><button id=clear>Clear imports</button></div>
-<nav id=tabs></nav><section><div class=row><h2 id=title></h2><span class=sp></span><input id=search placeholder="Filter this view" aria-label="Filter this view"></div><div id=panel></div></section>
-<section id=terminal><div class=row><strong><i>›_</i> Activity log</strong><span class=sp></span><input id=filter placeholder="Search logs" aria-label="Search logs"><button id=pause>Pause</button><button id=save>Export log</button></div><pre id=log></pre><small>Read-only • GitHub job steps refresh every 3 minutes. Import downloaded logs for line detail. Report entries are summaries.</small></section>
-<details><summary>How to open private reports and logs</summary><p>Download the artifact from the GitHub run and extract it. Use GnuPG locally. Enter the storage passphrase in its prompt. If no SCOUT_STORAGE_KEY was configured, the original NVIDIA key was used.</p><code>gpg --output report.json --decrypt report.gpg
-gpg --output watch.json --decrypt watch.gpg</code><p>Import both JSON files from the same run together. You can also add extracted Actions text logs. Files stay in this browser tab. Refresh fetches only public GitHub status. No credentials are needed here.</p></details>
-<footer>Gross USD estimates • Fees, transfers and opening inventory are unresolved. Candidate labels are preliminary.</footer></main><script>
-const $=id=>document.getElementById(id),esc=x=>String(x??'—').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';'),fmt=x=>x==null?'—':Number(x).toLocaleString('en-US',{maximumFractionDigits:3}),pct=x=>x==null?'—':fmt(x*100)+'%',date=x=>x?new Date(x).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'})+' IST':'—'
-const repo='walldecores123-dev/qwen-engine',api='https://api.github.com/repos/'+repo,link='https://github.com/'+repo+'/actions/runs/'
-let report=null,watch=null,lines=[],history=[],job=[{"name":"Set up job","conclusion":"success"},{"name":"Run actions/checkout@v4","conclusion":"success"},{"name":"Run actions/setup-node@v4","conclusion":"success"},{"name":"Run node scout/WalletScout.cjs --test","conclusion":"success"},{"name":"Run actions/cache/restore@v4","conclusion":"success"},{"name":"Collect and encrypt","conclusion":"success"},{"name":"Run actions/cache/save@v4","conclusion":"success"},{"name":"Run actions/upload-artifact@v4","conclusion":"success"},{"name":"Post Run actions/setup-node@v4","conclusion":"success"},{"name":"Post Run actions/checkout@v4","conclusion":"success"},{"name":"Complete job","conclusion":"success"}],tab='Overview',paused=false,run=49577202458,totals={"tracked":24,"seeds":3,"wallets":10,"reviews":1,"errors":0},stage='Awaiting live status',busy=false
-const tabs=['Overview','Tokens','Wallets','AI reviews','Coverage','Build plan']
-const table=(heads,rows)=>'<table><thead><tr>'+heads.map(h=>'<th>'+esc(h)+'</th>').join('')+'</tr></thead><tbody>'+rows.filter(match).map(r=>'<tr>'+r.map(x=>'<td>'+esc(x)+'</td>').join('')+'</tr>').join('')+'</tbody></table>'
-const match=x=>JSON.stringify(x).toLowerCase().includes($('search').value.toLowerCase())
-function log(s){history.push(date(Date.now())+'  '+s);history=history.slice(-250);terminal()}
-function terminal(){if(paused)return;let el=$('log');el.textContent=[...history,...lines].filter(x=>x.toLowerCase().includes($('filter').value.toLowerCase())).slice(-1500).join('\n');el.scrollTop=el.scrollHeight}
+*{box-sizing:border-box}body{margin:0;background:#0b1220;color:#e9eff8;font:15px/1.55 system-ui}main{max-width:1400px;margin:auto;padding:28px}
+header,nav,.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}h1{margin:0;font-size:28px}p,small{color:#afbed2}button,input,select{padding:10px;background:#1a2940;color:inherit;border:1px solid #3a4d68;border-radius:6px}button{cursor:pointer}a{color:#74e2bc}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:24px 0}.card,section{background:#121f32;padding:18px;border:1px solid #2d3c53;border-radius:10px}.card b{display:block;font-size:28px}nav{margin:20px 0}section{overflow:auto}table{border-collapse:collapse;width:100%;white-space:nowrap}th,td{text-align:left;padding:10px;border-bottom:1px solid #2d3c53}th{color:#afbed2}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:420px;overflow:auto}details{padding:12px 0}.warn{color:#ffc48b}#error{color:#ffb8a6}
+</style>
+<main><header><h1>SCOUT / Solana research</h1><a id="run" target="_blank" rel="noopener">Open run</a><button id="refresh">Refresh status</button><label>Import decrypted report <input id="file" type="file" accept=".json"></label></header>
+<p id="source">Loading aggregate status…</p><p id="error"></p><div id="cards" class="cards"></div>
+<nav><select id="tab"><option>Overview</option><option>Wallets</option><option>Tokens</option><option>AI reviews</option><option>Errors and coverage</option><option>Activity</option></select><input id="search" placeholder="Filter address or text"><button id="prev">Previous</button><span id="page"></span><button id="next">Next</button><button id="clear">Clear private report</button></nav>
+<section id="panel"></section>
+<details><summary>Opening the private results</summary><p>Download the <b>scout-state</b> artifact from the matching run. Decrypt locally, then import report.json above. Credentials and wallet-level records are not published in the aggregate status.</p>
+<pre>gpg --output report.json --decrypt report.json.gpg</pre>
+<p>The dashboard refreshes published aggregate status every three minutes. Private reports are snapshots and do not automatically change when a new run completes. The activity view shows recorded events, not a continuous log stream.</p></details>
+<p>Sample profit is gross and incomplete. Net profit is shown only when accounting checks pass. Qualification applies to the stated observation window and discovered owner accounts; it is not a prediction of future returns.</p></main>
+<script>
+const $=id=>document.getElementById(id),esc=v=>String(v??'—').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const fmt=v=>v==null?'—':Number(v).toLocaleString('en-IN',{maximumFractionDigits:3});
+const date=v=>v?new Date(v).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'})+' IST':'—';
+let report=null,status=null,page=0,view='Overview';
+const repo='walldecores123-dev/qwen-engine';
+function rowsTable(headers,rows){return '<table><tr>'+headers.map(v=>'<th>'+esc(v)+'</th>').join('')+'</tr>'+rows.map(r=>'<tr>'+r.map(v=>'<td>'+esc(v)+'</td>').join('')+'</tr>').join('')+'</table>'}
+function select(rows){const q=$('search').value.toLowerCase();rows=rows.filter(x=>JSON.stringify(x).toLowerCase().includes(q));const pages=Math.max(1,Math.ceil(rows.length/50));page=Math.min(page,pages-1);$('page').textContent=(page+1)+' / '+pages+' · '+rows.length+' entries';return rows.slice(page*50,page*50+50)}
 function render(){
- $('run').href=link+run;$('status').textContent=stage
- const r=report,w=watch||{},a=r?.wallets||[],s=r?.seeds||[],t=null
- $('source').textContent=r?'Private report • '+date(r.stamp):watch?'Imported watchlist only':t?'Last recorded totals • run '+run:'Import report.json for wallet and model details'
- $('cards').innerHTML=[['Tracked tokens',r?.tracked??(watch?Object.keys(w).length:t?.tracked)],['Tokens sampled',r?.seeds.length??t?.seeds],['Wallets checked',r?.wallets.length??t?.wallets],['Repeat candidates',r?a.filter(x=>x.label==='repeat candidate').length:null],['AI replies',r?r.reviews.filter(x=>x.note).length:t?.reviews],['Data errors',r?.errors.length??t?.errors]].map(([k,v])=>'<article><small>'+k+'</small><b>'+fmt(v)+'</b></article>').join('')
- $('tabs').innerHTML=tabs.map(x=>'<button class="'+(x===tab?'on':'')+'">'+x+'</button>').join('')
- $('title').textContent=tab
- let html='',empty='<p>Import the decrypted report for this run. A dash means data is unavailable.</p>'
- if(tab==='Overview')html='<p>GitHub Actions • '+run+' • Periodic execution only after activation on main. Status reflects the selected public run. Imports are separate.</p>'+table(['Job step','State','Started','Finished'],job.map(j=>[j.name,j.conclusion||j.status,date(j.started_at),date(j.completed_at)]))+'<h2 style="margin-top:18px">Research path</h2>'+table(['Stage','Operation'],[['Discover','DEX Screener profiles and Bitquery trades'],['Detect','70% price decline from observed high or over 24 hours'],['Trace','Find current and previously observed sellers'],['Calculate','Average cost, realized gains, open cost and stress result'],['Review','Lightning screens, Ultra investigates, MiniMax checks independently'],['Archive','Encrypted watchlist and report • 30-day artifacts']])
- if(tab==='Tokens'){
- const seeds=new Map(s.map(x=>[x.mint,x]))
- const rows=[...new Set([...seeds.keys(),...Object.keys(w)])].map(m=>{const h=w[m]||{},x=seeds.get(m)||{};return [m,(x.fallen??h.fallen)?'Fallen':(x.lastPriceCheck||h.checked)?'Observed':'Unpriced',pct(x.observedDrop??h.drop),fmt(x.dailyChangePercent??h.daily),h.samples?.at(-1)?.[1],x.sample,x.capped?'Capped':'—',h.sellers?Object.keys(h.sellers).length:null,date(x.lastPriceCheck||h.checked)]})
- html=rows.length?table(['Mint','Flag','Peak drop','24h %','Last USD','Trades','Limit','Sellers','Checked'],rows):empty}
-
- if(tab==='Wallets')html=a.length?'<p>Click a wallet to inspect individual positions. Stress removes the biggest gain and deducts the remaining purchase cost.</p>'+a.filter(match).map(x=>'<details><summary><code>'+esc(x.w)+'</code> • '+esc(x.label)+' • <span class="'+(x.realized>0?'good':'bad')+'">$'+fmt(x.realized)+'</span></summary>'+tablePlain(['Closed','Wins','Days','Best $','Open cost $','Stress $','Seed wins'],[[x.closed,x.wins,x.days,fmt(x.best),fmt(x.open),fmt(x.stress),x.matchedWins]])+'<p>'+esc(x.issues.join(' • '))+'</p>'+tablePlain(['Mint','Spent $','Gross P&L $','Open $','Last sale'],x.tokens.map(y=>[y.mint,fmt(y.spent),fmt(y.pnl),fmt(y.openCost),date(y.lastSale)]))+'</details>').join(''):empty
- if(tab==='AI reviews')html='<p>Connectivity test #49576775181 • Responses below require an imported report. A successful probe does not guarantee a completed review.</p>'+table(['Analyst','Role','Probe','Report'],['Lightning','Ultra','MiniMax'].map((x,i)=>[x,['Screen','Investigate','Audit'][i],i===2?'Replacement • validation pending':'HTTP 200',r?.reviews[i]?.note?'Answered':r?.reviews[i]?.error||'Unknown']))+(r?.reviews||[]).filter(match).map(x=>'<h3>'+esc(x.model)+'</h3><pre>'+esc(x.note||x.error)+'</pre>').join('')
- if(tab==='Coverage')html=table(['Source','Current cap','Evidence gap'],[['DEX Screener','120 mints / pass','Profiles exclude some launches'],['Market','1,500 trades','Active markets favoured'],['Per token','1,000 trades','Earlier exits can be missed'],['Wallet','Resumable daily windows','Provider retention and missing opening cost limit qualification'],['Pool','$5,000 minimum liquidity','Drained pools can be absent'],['Storage','SQLite and 90-day encrypted artifacts','Archive externally before retention expires']])+(r?table(['Issue','Detail'],[...r.errors,...r.missingPools.map(m=>['Missing pool',m]),...s.filter(x=>x.capped).map(x=>['Trade cap',x.mint]),...r.reviews.filter(x=>x.error).map(x=>[x.model,x.error])]):empty)
- if(tab==='Build plan')html=table(['Workstream','Status at build','What remains'],[['Market discovery','Partial','Launch events, historical peaks and migrations'],['Wallet history','Resumable','Time-window splitting and deduplication; unavailable history remains flagged'],['Profit verification','Pending','Fees, ownership, opening balances and Helius checks'],['AI review','Tool requests implemented','Structured responses and evidence IDs; reviewer availability varies'],['Database','Implemented','SQLite snapshots; 90-day artifact retention, external backup still needed'],['Validation','Pending','60-day history and 30 unseen days'],['Monitoring','Pending','Continuous listener and overlapping purchases'],['Deployment','Branch tested','Merge approval required for scheduled runs']])
- if(tab==='Coverage'&&r?.jobs)html+='<h3>History queue</h3>'+table(['State','Jobs'],r.jobs.map(x=>[x.status,x.count]))+'<h3>Daily requests</h3>'+table(['Provider','UTC day','Used'],(r.quota||[]).map(x=>[x.provider,x.day,x.count]))
- $('panel').innerHTML=html
+ const r=report||status||{};const privateData=!!report;
+ $('run').href='https://github.com/'+repo+'/actions/runs/'+(r.runId||'');
+ $('source').textContent=(privateData?'Imported private report':'Published aggregate status')+' · run '+(r.runId||'unknown')+' · '+date(r.updatedAt)+' · '+(r.executionStatus||'unknown')+' / research '+(r.researchStatus||'unknown')+(report&&status&&report.runId!==status.runId?' · A newer/different public run is available; this report remains unchanged.':'');
+ $('cards').innerHTML=[['Tracked tokens',r.tracked],['Total wallets',r.totalWallets],['Selected investigations',r.selectedWallets],['Qualified',r.qualified],['AI responses',privateData?r.reviews.filter(x=>x.note).length:r.reviewCount],['Reported errors',privateData?r.errors.length:r.errorCount]].map(([k,v])=>'<div class="card">'+esc(k)+'<b>'+fmt(v)+'</b></div>').join('');
+ let html='';$('page').textContent='';
+ if(view==='Overview')html=rowsTable(['Field','Value'],[['Execution',r.executionStatus],['Research',r.researchStatus],['Target history days',r.historyDays],['Commit',r.commit],['Private details',privateData?'Loaded':'Decrypt and import the matching report']])+rowsTable(['Queue status','Jobs'],(r.jobs||[]).map(x=>[x.status,x.count]));
+ if(view==='Wallets')html=privateData?select(r.wallets).map(w=>'<details><summary>'+esc(w.w)+' · '+esc(w.candidateType)+' · '+esc(w.label)+'</summary>'+rowsTable(['Gross sample $','Reconciled net $','History days','Trades','Large trader candidate','Creator evidence'],[[fmt(w.realized),fmt(w.accounting?.netRealizedUSD),fmt(w.coverage?.days),w.tradeCount,w.largeTraderCandidate,w.creatorStatus]])+'<p class="warn">'+esc(w.qualificationReasons.join(' · '))+'</p>'+rowsTable(['Mint','Sample gross P&L $','Open cost $'],w.tokens.map(t=>[t.mint,fmt(t.pnl),fmt(t.openCost)]))+'<pre>'+esc(JSON.stringify(w.accounting,null,2))+'</pre></details>').join(''):'Import the private report to view wallets.';
+ if(view==='Tokens')html=privateData?rowsTable(['Mint','State','Fallen','Market cap $','Assessment','Flags'],select(r.seeds).map(x=>[x.mint,x.status,x.fallen,fmt(x.marketCap),x.assessment?.classification,(x.assessment?.flags||[]).join(', ')])):'Import the private report to view tokens.';
+ if(view==='AI reviews')html=privateData?select(r.reviews).map(x=>'<h3>'+esc(x.role)+' · '+esc(x.model||'No successful model')+'</h3><pre>'+esc(x.note||x.error)+'</pre><pre>'+esc(JSON.stringify(x.attempts||[],null,2))+'</pre>').join(''):rowsTable(['Provider/model','State','Detail'],(r.health||[]).map(x=>[x.provider,x.status,x.detail]));
+ if(view==='Errors and coverage')html=rowsTable(['Provider/model','State','Detail'],(r.health||[]).map(x=>[x.provider,x.status,x.detail]))+(privateData?rowsTable(['Stage','Issue'],select(r.errors)):'Private error details require the report.');
+ if(view==='Activity')html=privateData?'<pre>'+esc(select(r.events).map(x=>date(x.time)+' '+x.stage+' '+x.message).join('\n'))+'</pre>':'Run-step logs are available through Open run. Import the report for application events.';
+ $('panel').innerHTML=html||'No entries.';
 }
-function tablePlain(h,r){const q=$('search').value;$('search').value='';const t=table(h,r);$('search').value=q;return t}
-async function get(path){let r=await fetch(api+path,{signal:AbortSignal.timeout(15000)});if(!r.ok)throw Error('GitHub HTTP '+r.status);return r.json()}
 async function refresh(){
- if(busy)return;busy=true
- try{const runs=await get('/actions/runs?per_page=100')
- const current=runs.workflow_runs.find(x=>['Wallet scout','Scout resumable validation'].includes(x.name))
- const id=current?.id||49577202458
- const j=(await get('/actions/runs/'+id+'/jobs')).jobs[0]
- if(!j)throw Error('Run queued')
- run=id;stage=(j.conclusion||j.status)+' • '+(current?.head_branch||'branch');job=j.steps
- $('sync').textContent='GitHub updated '+date(Date.now())+' • '+(current?'Latest visible scan':'Last known scan')
- for(const step of job){let line=date(step.completed_at||step.started_at)+'  #'+run+'  '+(step.conclusion||step.status)+'  '+step.name;if(!history.includes(line)&&step.started_at)history.push(line)}
- terminal();render()
- }catch(e){$('sync').textContent='Offline or API limited • showing last available status';log(e.message)}finally{busy=false}}
-$('files').onchange=async e=>{
- try{let R,W,L=[]
- for(const f of e.target.files){if(f.size>50000000)throw Error('File exceeds 50 MB')
- const data=await f.text()
- if(!f.name.endsWith('.json')){L.push(...data.split(/\r?\n/).slice(-1500));continue}
- const x=JSON.parse(data)
- if(x?.stamp&&[x.wallets,x.errors,x.seeds,x.reviews,x.missingPools].every(Array.isArray)){R=x}
- else if(x&&typeof x==='object'&&!Array.isArray(x)&&Object.values(x).every(h=>h&&typeof h.sellers==='object'))W=x
- else throw Error('Unsupported JSON')}
- if(R||W){report=R||null;watch=W||null;lines=[]}
- if(R?.events) L.push(...R.events.map(x=>date(x.time)+'  '+x.message))
- if(R) L.push('REPORT  '+date(R.stamp)+'  '+R.tracked+' tracked',...R.seeds.map(x=>'TOKEN  '+x.mint+'  trades '+x.sample),...R.wallets.map(x=>'WALLET  '+x.w+'  '+x.label),...R.errors.map(x=>'ERROR  '+x.join(' ')),...R.reviews.map(x=>'MODEL  '+x.model+' '+(x.error||'answered')))
- lines=lines.concat(L);render();log('Imported '+e.target.files.length+' files locally')
- }catch(err){report=watch=null;lines=[];render();log('Unable to load files. Select scout JSON or plain text logs.')}finally{e.target.value=''}}
-$('tabs').onclick=e=>{if(e.target.tagName==='BUTTON'){tab=e.target.textContent;$('search').value='';render()}}
-$('refresh').onclick=refresh;$('search').oninput=render;$('filter').oninput=terminal
-$('pause').onclick=()=>{paused=!paused;$('pause').textContent=paused?'Resume':'Pause';terminal()}
-$('save').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([$('log').textContent],{type:'text/plain'}));a.download='scout-log.txt';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
-$('clear').onclick=()=>{report=watch=null;lines=[];paused=false;$('pause').textContent='Pause';render();terminal()}
-render();log('Awaiting public run status and imported private report');refresh();setInterval(refresh,180000)
+ try{
+ const response=await fetch('https://api.github.com/repos/'+repo+'/contents/scout/status.json?ref=scout-status',{headers:{Accept:'application/vnd.github.raw+json'},signal:AbortSignal.timeout(15000),cache:'no-store'});
+ if(!response.ok)throw Error('Aggregate status unavailable: HTTP '+response.status);
+ let data=await response.json();
+ if(data.content)data=JSON.parse(atob(data.content.replace(/\n/g,'')));
+ if(data.schemaVersion!==2)throw Error('Unsupported aggregate schema');
+ status=data;$('error').textContent='';render();
+ }catch(e){$('error').textContent=e.message+'. You can still import a decrypted report.';render()}
+}
+$('file').onchange=async e=>{
+ try{const f=e.target.files[0];if(!f)return;if(f.size>100000000)throw Error('Report exceeds 100 MB');
+ const x=JSON.parse(await f.text());
+ if(x.schemaVersion!==2||!['wallets','seeds','reviews','errors','events'].every(k=>Array.isArray(x[k])))throw Error('Expected a version 2 report.json');
+ report=x;page=0;$('error').textContent='';render();
+ }catch(e){$('error').textContent=e.message}finally{e.target.value=''}
+};
+$('tab').onchange=()=>{view=$('tab').value;page=0;render()};
+$('search').oninput=()=>{page=0;render()};
+$('prev').onclick=()=>{page=Math.max(0,page-1);render()};
+$('next').onclick=()=>{page++;render()};
+$('clear').onclick=()=>{report=null;page=0;render()};
+$('refresh').onclick=refresh;render();refresh();setInterval(refresh,180000);
 </script></html>

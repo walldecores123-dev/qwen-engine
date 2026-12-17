@@ -1,0 +1,14 @@
+const fs=require('fs'),vm=require('vm'),assert=require('assert');
+const html=fs.readFileSync('scout/Dashboard.html','utf8');
+const source=html.match(/<script>([\s\S]*?)<\/script>/)[1];
+new vm.Script(source);
+const elements={};const el=id=>elements[id]??={value:'',textContent:'',innerHTML:''};
+const context={document:{getElementById:el},fetch:async()=>({ok:false,status:404}),setInterval:()=>{},AbortSignal,console};
+vm.createContext(context);vm.runInContext(source,context);
+const sample={schemaVersion:2,runId:'1',updatedAt:1,executionStatus:'completed',researchStatus:'partial',tracked:3,totalWallets:201,selectedWallets:5,qualified:0,historyDays:90,jobs:[],health:[],errors:[],events:[],reviews:[],seeds:[],wallets:[{w:'wallet',candidateType:'repeat-profit candidate',label:'incomplete evidence',qualificationReasons:['fee unknown'],tokens:[],coverage:{days:27},accounting:{netRealizedUSD:null}}]};
+context.sample=sample;
+vm.runInContext("report=sample;view='Wallets';render()",context);
+assert(el('panel').innerHTML.includes('repeat-profit candidate'));
+assert(el('cards').innerHTML.includes('201'));
+vm.runInContext("view='Errors and coverage';render()",context);
+console.log('Dashboard script and report contract passed');
