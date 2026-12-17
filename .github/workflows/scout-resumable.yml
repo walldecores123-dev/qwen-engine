@@ -40,7 +40,7 @@ jobs:
           umask 077
           key="${SCOUT_KEY:-$NVIDIA_API_KEY}"
           test -n "$key"
-          runs=$(gh api "repos/${{ github.repository }}/actions/runs?status=completed&per_page=100" --jq '.workflow_runs[] | select(.name == "Scout resumable validation" and .conclusion != "cancelled") | .id')
+          runs=$(gh api "repos/${{ github.repository }}/actions/runs?status=completed&per_page=100" --jq '.workflow_runs[] | select(.name == "Scout resumable validation" and .head_branch == "${{ github.ref_name }}" and .conclusion != "cancelled") | .id')
           for prior in $runs; do
             artifact=$(gh api "repos/${{ github.repository }}/actions/runs/$prior/artifacts" --jq '[.artifacts[] | select(.name == "scout-state" and .expired == false)][0].id // empty')
             if test -z "$artifact"; then continue; fi
@@ -48,7 +48,11 @@ jobs:
             gh run download "$prior" --repo "${{ github.repository }}" --name scout-state --dir "prior/$prior"
             if test -f "prior/$prior/scout.db.gpg"; then
               gpg --batch --pinentry-mode loopback --passphrase-fd 0 -o scout.db -d "prior/$prior/scout.db.gpg" <<< "$key"
-              echo "Restored encrypted checkpoint"
+              if test -f "prior/$prior/checkpoint.json.gpg"; then
+                gpg --batch --pinentry-mode loopback --passphrase-fd 0 -o checkpoint.json -d "prior/$prior/checkpoint.json.gpg" <<< "$key"
+              fi
+              python scout/checkpoint.py verify
+              echo "Restored verified encrypted checkpoint"
               break
             fi
           done
@@ -65,6 +69,8 @@ jobs:
           SCOUT_HISTORY_PAGE_SIZE: '100'
           SCOUT_RPC_CREDITS_PER_RUN: '600'
           SCOUT_AI_INPUT_BYTES: '60000'
+          SCOUT_AI_REQUESTS: '8'
+          SCOUT_AI_DAILY_REQUESTS: '48'
         run: |
           umask 077
           python -u scout/agent.py >private-run.log 2>&1
@@ -106,7 +112,8 @@ jobs:
               c.execute('PRAGMA wal_checkpoint(TRUNCATE)')
               c.close()
           PY
-          for file in scout.db report.json private-run.log; do
+          python scout/checkpoint.py write
+          for file in scout.db report.json private-run.log checkpoint.json; do
             if test -f "$file"; then
               gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 --cipher-algo AES256 -c -o "$file.gpg" "$file" <<< "$key"
             fi
@@ -117,6 +124,7 @@ jobs:
           name: scout-state
           path: |
             scout.db.gpg
+            checkpoint.json.gpg
             report.json.gpg
             private-run.log.gpg
           retention-days: 90

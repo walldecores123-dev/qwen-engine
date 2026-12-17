@@ -23,6 +23,48 @@ def evidence_bundle(s,w):
  payload['coverage']['rawIncluded']=len(payload['raw_examples'])
  payload['coverage']['rawExcluded']=len(raw)-len(payload['raw_examples'])
  # Avoid silent aggregate truncation. Defer overly large bundles for chunk processing.
- if len(json.dumps(payload).encode())>budget:raise ValueError('ai_aggregate_bundle_requires_chunking')
+ # Oversized aggregates are split by evidence_bundles; never silently dropped.
  payload['coverage']['aggregateCoverage']='all observed positions and days'
  return payload
+
+def evidence_bundles(s,w):
+ full=evidence_bundle(s,w);limit=max(8000,min(200000,int(os.getenv('SCOUT_AI_INPUT_BYTES','60000'))))
+ if len(json.dumps(full).encode())<=limit:return [full]
+ agg=full['aggregates'];summary=agg['summary']
+ # Include full accounting metadata once; each chunk links to the same immutable manifest.
+ manifest=hashlib.sha256(json.dumps(full,sort_keys=True).encode()).hexdigest()
+ items=[{'position':x} for x in agg['positions']]
+ items += [{'day':k,'activity':v} for k,v in agg['days'].items()]
+ items += [{'raw':x} for x in full['raw_examples']]
+ bundles=[];current=[];size=0
+ for item in items:
+  n=len(json.dumps(item).encode())
+  if n>limit//2:
+   # Oversized individual records remain referenced, never claimed as analysed.
+   item={'oversized_record_reference':hashlib.sha256(json.dumps(item).encode()).hexdigest(),'rawExcluded':True}
+   n=len(json.dumps(item).encode())
+  if current and size+n>limit//2:bundles.append(current);current=[];size=0
+  current.append(item);size+=n
+ if current:bundles.append(current)
+ result=[]
+ for i,chunk in enumerate(bundles):
+  data={'manifest':manifest,'chunkIndex':i,'chunkCount':len(bundles),
+   'summary':{'wallet':w['w'],'qualified':w.get('qualified',False),
+    'netRealizedUSD':w.get('accounting',{}).get('netRealizedUSD'),
+    'qualificationReasons':w.get('qualificationReasons',[])},
+   'items':chunk,'coverage':full['coverage']}
+  result.append(data)
+ return result
+
+def transaction_evidence(s,w,request):
+ if not isinstance(request,dict) or set(request)-{'kind','signature','reason'}:
+  raise ValueError('Invalid research request')
+ if request.get('kind')!='transaction_detail' or not isinstance(request.get('signature'),str):
+  raise ValueError('Unsupported research request')
+ # Only retrieve already-authorized wallet evidence; no arbitrary network requests.
+ rows=s.rows('SELECT e.id,e.payload FROM evidence e JOIN wallet_evidence we ON we.id=e.id WHERE we.wallet=? AND e.id=?',
+  (w,'rpc:'+request['signature']))
+ if not rows:return {'status':'unavailable','signature':request['signature']}
+ item={'evidence_id':rows[0]['id'],'transaction':json.loads(rows[0]['payload'])}
+ if len(json.dumps(item).encode())>20000:return {'status':'too_large','evidence_id':rows[0]['id']}
+ return item

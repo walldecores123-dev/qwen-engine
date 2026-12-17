@@ -99,7 +99,7 @@ def bulk_step(s,c,w,start,end):
  result=c.rpc('getTransactionsForAddress',[w,request_options(scan,limit)],cost=max(10,((limit+99)//100)*10))
  commit_page(s,scan,result)
  s.event('history_page',encoded({'wallet':w,'provider':'helius','records':len(result['data']),
-  'pages':scan['pages']+1,'done':result.get('paginationToken') is None}))
+  'pages':scan['pages']+1,'firstTime':result['data'][0]['blockTime'] if result['data'] else None,'lastTime':result['data'][-1]['blockTime'] if result['data'] else None,'done':result.get('paginationToken') is None}))
  return True
 
 def unavailable(error):

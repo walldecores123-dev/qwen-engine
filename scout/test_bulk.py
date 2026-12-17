@@ -3,7 +3,7 @@ from unittest.mock import patch
 from agent import Store,plan,Client
 from history import get_scan,commit_page,request_options,validate_page
 from accounting import portfolio_views
-from analysis import evidence_bundle
+from analysis import evidence_bundle,evidence_bundles,transaction_evidence
 
 def tx(sig,t=1,slot=1):
  return {'slot':slot,'blockTime':t,'transactionIndex':0,
@@ -61,4 +61,15 @@ class BulkTests(unittest.TestCase):
   s=Store(':memory:');w={'w':'w','tokens':[{'mint':str(i)} for i in range(100)]}
   bundle=evidence_bundle(s,w)
   self.assertEqual(len(bundle['aggregates']['positions']),100)
+ def test_ai_chunks_keep_position_coverage(self):
+  s=Store(':memory:');w={'w':'w','tokens':[{'mint':str(i),'text':'x'*100} for i in range(200)]}
+  with patch.dict('os.environ',{'SCOUT_AI_INPUT_BYTES':'8000'}):chunks=evidence_bundles(s,w)
+  found=[x['position']['mint'] for c in chunks for x in c['items'] if 'position' in x]
+  self.assertEqual(set(found),{str(i) for i in range(200)})
+ def test_ai_request_scoped_to_wallet(self):
+  s=Store(':memory:');scan=get_scan(s,'other',0,100)
+  commit_page(s,scan,{'data':[tx('secret')],'paginationToken':None})
+  result=transaction_evidence(s,'w',{'kind':'transaction_detail','signature':'secret'})
+  self.assertEqual(result['status'],'unavailable')
+  with self.assertRaises(ValueError):transaction_evidence(s,'w',{'kind':'shell','signature':'x'})
 if __name__=='__main__':unittest.main()
