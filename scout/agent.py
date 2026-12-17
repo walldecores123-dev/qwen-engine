@@ -249,7 +249,7 @@ def plan(s):
   if state.get('done') and not coverage(s,entry['wallet'])['missingRanges']:
    s.execute('INSERT OR REPLACE INTO meta VALUES(?,?)',('investigated:'+entry['wallet'],str(now())))
  # Rotate away tiny gross samples so scarce RPC calls investigate material candidates.
- ranked=[w for w in wallets(s) if w['tradeCount']>=3 and (w['realized']>=100 or w['best']>=1000)]
+ ranked=[w for w in wallets(s) if w['realized']>0]
  ranked.sort(key=lambda w:(w['qualified'],w['realized'],w['closed'],w['stress']),reverse=True)
  targets={w['w'] for w in ranked[:5]}
  for old in s.rows('SELECT wallet FROM investigations'):
