@@ -248,12 +248,16 @@ def plan(s):
   state=history_state(s,entry['wallet'])
   if state.get('done') and not coverage(s,entry['wallet'])['missingRanges']:
    s.execute('INSERT OR REPLACE INTO meta VALUES(?,?)',('investigated:'+entry['wallet'],str(now())))
- selected=s.rows("SELECT wallet FROM investigations WHERE NOT EXISTS (SELECT 1 FROM meta WHERE k='investigated:'||wallet) ORDER BY selected,wallet")
- if len(selected)<5:
-  for w in wallets(s):
-   if s.rows('SELECT wallet FROM investigations WHERE wallet=?',(w['w'],)):continue
-   s.execute('INSERT OR IGNORE INTO investigations(wallet,selected) VALUES(?,?)',(w['w'],now()))
-   if s.rows("SELECT COUNT(*) n FROM investigations WHERE NOT EXISTS (SELECT 1 FROM meta WHERE k='investigated:'||wallet)")[0]['n']>=5:break
+ # Rotate away tiny gross samples so scarce RPC calls investigate material candidates.
+ ranked=[w for w in wallets(s) if w['tradeCount']>=3 and (w['realized']>=100 or w['best']>=1000)]
+ ranked.sort(key=lambda w:(w['qualified'],w['realized'],w['closed'],w['stress']),reverse=True)
+ targets={w['w'] for w in ranked[:5]}
+ for old in s.rows('SELECT wallet FROM investigations'):
+  if old['wallet'] not in targets:
+   s.execute("UPDATE jobs SET status='superseded' WHERE kind='wallet' AND address=? AND status='pending'",(old['wallet'],))
+   s.execute('DELETE FROM investigations WHERE wallet=?',(old['wallet'],))
+ for w in ranked[:5]:
+  s.execute('INSERT OR IGNORE INTO investigations(wallet,selected) VALUES(?,?)',(w['w'],now()))
  for entry in s.rows("SELECT wallet FROM investigations WHERE NOT EXISTS (SELECT 1 FROM meta WHERE k='investigated:'||wallet) ORDER BY selected,wallet"):
   pending=s.rows("SELECT COUNT(*) n FROM jobs WHERE kind='wallet' AND address=? AND status='pending'",(entry['wallet'],))[0]['n']
   queue_windows(s,'wallet',entry['wallet'],end-HISTORY_DAYS*86400,end,86400,max(0,4-pending))
