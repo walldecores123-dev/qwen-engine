@@ -243,12 +243,18 @@ def plan(s):
  if not s.rows("SELECT v FROM meta WHERE k='planner_v2'"):
   s.execute("UPDATE jobs SET status='superseded' WHERE status IN ('pending','error','split','blocked')")
   s.execute("INSERT INTO meta VALUES('planner_v2','1')")
- selected=s.rows('SELECT wallet FROM investigations ORDER BY selected,wallet')
+ # Completed snapshots release an investigation slot; already sampled wallets are not re-enqueued.
+ for entry in s.rows('SELECT wallet FROM investigations'):
+  state=history_state(s,entry['wallet'])
+  if state.get('done') and not coverage(s,entry['wallet'])['missingRanges']:
+   s.execute('INSERT OR REPLACE INTO meta VALUES(?,?)',('investigated:'+entry['wallet'],str(now())))
+ selected=s.rows("SELECT wallet FROM investigations WHERE NOT EXISTS (SELECT 1 FROM meta WHERE k='investigated:'||wallet) ORDER BY selected,wallet")
  if len(selected)<5:
   for w in wallets(s):
+   if s.rows('SELECT wallet FROM investigations WHERE wallet=?',(w['w'],)):continue
    s.execute('INSERT OR IGNORE INTO investigations(wallet,selected) VALUES(?,?)',(w['w'],now()))
-   if s.rows('SELECT COUNT(*) n FROM investigations')[0]['n']>=5:break
- for entry in s.rows('SELECT wallet FROM investigations ORDER BY selected,wallet'):
+   if s.rows("SELECT COUNT(*) n FROM investigations WHERE NOT EXISTS (SELECT 1 FROM meta WHERE k='investigated:'||wallet)")[0]['n']>=5:break
+ for entry in s.rows("SELECT wallet FROM investigations WHERE NOT EXISTS (SELECT 1 FROM meta WHERE k='investigated:'||wallet) ORDER BY selected,wallet"):
   pending=s.rows("SELECT COUNT(*) n FROM jobs WHERE kind='wallet' AND address=? AND status='pending'",(entry['wallet'],))[0]['n']
   queue_windows(s,'wallet',entry['wallet'],end-HISTORY_DAYS*86400,end,86400,max(0,4-pending))
  for token in sorted(seed_info(s),key=lambda x:(bool(x.get('fallen')),float(x.get('liquidity',0))),reverse=True)[:5]:
@@ -468,8 +474,8 @@ def report_write(s,start,candidates,reviews,phase):
    if (ownership.get('top20AccountShare') or 0)>.8:token['assessment']['flags'].append('top20_accounts_over_80pct_including_pools')
   if token['assessment']['flags']:token['assessment']['classification']='risk flags'
  errors=[[x['kind'],x['error']] for x in s.rows("SELECT kind,error FROM jobs WHERE status IN ('error','blocked')")]
- health=s.rows('SELECT * FROM health')
- errors += [[x['provider'],x['detail']] for x in health if x['status']!='ok']
+ health=s.rows('SELECT * FROM health WHERE t>=?',(start,))
+ errors += [[x['provider'],x['detail']] for x in health if x['status']!='ok' and not x['provider'].startswith('model:')]
  errors += [['model',x.get('error','')] for x in reviews if x.get('error')]
  events=[{'time':x['t']*1000,'stage':x['stage'],'message':x['message']} for x in s.rows('SELECT * FROM events WHERE t>=? ORDER BY id',(start,))]
  for e in events:
@@ -479,7 +485,7 @@ def report_write(s,start,candidates,reviews,phase):
   'executionStatus':phase,'researchStatus':'partial' if errors or any(not x['qualified'] for x in candidates) else 'complete' if candidates else 'no candidates',
   'scope':'90-day owner and observed-account research; USD valuations are estimates, unknown evidence blocks qualification.',
   'tracked':len(seeds),'seeds':seeds,'wallets':candidates,'totalWallets':len(candidates),'displayedWallets':len(candidates),
-  'selectedWallets':s.rows('SELECT COUNT(*) n FROM investigations')[0]['n'],'reviews':reviews,
+  'selectedWallets':s.rows("SELECT COUNT(*) n FROM investigations WHERE NOT EXISTS (SELECT 1 FROM meta WHERE k='investigated:'||wallet)")[0]['n'],'reviews':reviews,
   'missingPools':[x['mint'] for x in seeds if x['status']=='missing quote'],'errors':errors,'events':events,'jobs':jobs,'health':health,
   'quota':s.rows('SELECT * FROM quota WHERE day=?',(iso(now())[:10],)),
   'qualified':sum(x['qualified'] for x in candidates),'historyDays':HISTORY_DAYS}
@@ -505,7 +511,7 @@ def run(path='scout.db',seconds=1000):
   c.deadline=max(time.time()+1,rpc_end)
   try:enrich_token(s,c)
   except Exception as e:s.event('token_evidence_error',str(e))
-  for entry in s.rows('SELECT wallet FROM investigations ORDER BY last_rpc,selected,wallet'):
+  for entry in s.rows("SELECT wallet FROM investigations WHERE NOT EXISTS (SELECT 1 FROM meta WHERE k='investigated:'||wallet) ORDER BY last_rpc,selected,wallet"):
    if time.time()+5>=c.deadline:break
    try:
     state=verify_history(s,c,entry['wallet'])

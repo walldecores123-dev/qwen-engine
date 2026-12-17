@@ -48,6 +48,13 @@ class ResearchTests(unittest.TestCase):
   good=[r['model'] for r in reviews if r.get('note')]
   self.assertEqual(len(set(good)),3)
   self.assertTrue(reviews[0]['attempts'])
+ def test_completed_investigation_releases_slot(self):
+  s=Store(':memory:')
+  s.execute('insert into investigations(wallet,selected) values(?,?)',('old',0))
+  with patch('agent.now',return_value=100*86400+400),patch('agent.wallets',return_value=[{'w':'new'}]),patch('agent.history_state',return_value={'done':True}),patch('agent.coverage',return_value={'missingRanges':[]}):
+   plan(s)
+  self.assertTrue(s.rows("select * from meta where k='investigated:old'"))
+  self.assertTrue(s.rows("select * from investigations where wallet='new'"))
  def test_planner_bounded_and_stable(self):
   s=Store(':memory:')
   s.execute('insert into investigations(wallet,selected) values(?,?)',('w',0))
