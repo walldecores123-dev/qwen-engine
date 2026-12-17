@@ -51,14 +51,14 @@ class ResearchTests(unittest.TestCase):
  def test_completed_investigation_releases_slot(self):
   s=Store(':memory:')
   s.execute('insert into investigations(wallet,selected) values(?,?)',('old',0))
-  with patch('agent.now',return_value=100*86400+400),patch('agent.wallets',return_value=[{'w':'new'}]),patch('agent.history_state',return_value={'done':True}),patch('agent.coverage',return_value={'missingRanges':[]}):
+  with patch('agent.now',return_value=100*86400+400),patch('agent.wallets',return_value=[{'w':'new','tradeCount':3,'realized':200,'best':200,'closed':2,'stress':100,'qualified':False}]),patch('agent.history_state',return_value={'done':True}),patch('agent.coverage',return_value={'missingRanges':[]}):
    plan(s)
   self.assertTrue(s.rows("select * from meta where k='investigated:old'"))
   self.assertTrue(s.rows("select * from investigations where wallet='new'"))
  def test_planner_bounded_and_stable(self):
   s=Store(':memory:')
   s.execute('insert into investigations(wallet,selected) values(?,?)',('w',0))
-  with patch('agent.now',return_value=100*86400+400),patch('agent.wallets',return_value=[]):
+  with patch('agent.now',return_value=100*86400+400),patch('agent.wallets',return_value=[{'w':'w','tradeCount':3,'realized':200,'best':200,'closed':2,'stress':100,'qualified':False}]):
    plan(s);n=len(s.rows('select * from jobs'));plan(s)
   self.assertEqual(len(s.rows('select * from jobs')),n)
   self.assertEqual(n,5)
