@@ -50,7 +50,7 @@ class Store:
  def commit_page(self,j,rows,status='complete',error=''):
   with self.db:
    for r in rows:
-    self.db.execute('INSERT OR IGNORE INTO trades VALUES(?,?,?,?,?)',(r['id'],r['t'],r['w'],r['m'],encode(r)))
+    self.db.execute('INSERT INTO trades VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload',(r['id'],r['t'],r['w'],r['m'],encode(r)))
     if mint(r['m']) and r['m'] not in CASH:self.db.execute('INSERT OR IGNORE INTO tokens(mint,first) VALUES(?,?)',(r['m'],now()))
    self.db.execute('UPDATE jobs SET status=?,updated=?,error=? WHERE id=?',(status,now(),error,j['id']))
  def checkpoint(self):
@@ -197,6 +197,12 @@ def wallets(s,account=False):
   elif score['realized']>0:score['candidateType']='positive sample'
   else:score['candidateType']='loss or unresolved'
   score['largeTraderCandidate']=score['largestTradeUSD']>=10000
+  score['largeHolderEvidence']=[]
+  for snapshot in s.rows("SELECT payload FROM evidence WHERE id LIKE 'mint:%'"):
+   data=json.loads(snapshot['payload']);supply=D(data['supply'])
+   owned=sum((D(x['amount']) for x in data['holders'] if x['owner']==w),D(0))
+   if supply and owned/supply>=D('0.01'):
+    score['largeHolderEvidence'].append({'mint':data['mint'],'observedSupplyShare':float(owned/supply),'scope':data['scope']})
   out.append(score)
  return sorted(out,key=lambda x:(x['qualified'],x['stress'],x['realized']),reverse=True)
 
@@ -325,6 +331,36 @@ def verify_history(s,c,w):
  state['limits']='Owner and current/observed token accounts. Undiscovered accounts and external wallet ownership are outside this observation scope.'
  save();return state
 
+def enrich_token(s,c):
+ """One token per pass: supply, authority and largest-account ownership evidence."""
+ tokens=s.rows("SELECT mint FROM tokens ORDER BY first,mint")
+ choice=None
+ for entry in tokens:
+  rows=s.rows('SELECT t FROM evidence WHERE id=?',('mint:'+entry['mint'],))
+  if not rows or now()-rows[0]['t']>86400:
+   choice=entry['mint'];break
+ if not choice:return
+ info=c.rpc('getAccountInfo',[choice,{'encoding':'jsonParsed','commitment':'finalized'}])
+ value=info.get('value')
+ if not value or not isinstance(value.get('data'),dict):raise ValueError('Mint account unavailable or unsupported')
+ parsed=value['data'].get('parsed',{}).get('info',{})
+ if 'supply' not in parsed:raise ValueError('Account is not a parsed mint')
+ largest=c.rpc('getTokenLargestAccounts',[choice,{'commitment':'finalized'}])
+ entries=largest.get('value',[])
+ accounts=c.rpc('getMultipleAccounts',[[x['address'] for x in entries],{'encoding':'jsonParsed','commitment':'finalized'}]) if entries else {'value':[]}
+ holders=[]
+ for item,account in zip(entries,accounts['value']):
+  owner=((account or {}).get('data') or {}).get('parsed',{}).get('info',{}).get('owner') if isinstance((account or {}).get('data'),dict) else None
+  holders.append({'account':item['address'],'owner':owner,'amount':item['amount']})
+ supply=D(parsed['supply'])
+ data={'mint':choice,'supply':str(supply),'decimals':parsed['decimals'],'mintAuthority':parsed.get('mintAuthority'),
+       'freezeAuthority':parsed.get('freezeAuthority'),'holders':holders,
+       'top20AccountShare':float(sum(D(x['amount']) for x in holders)/supply) if supply else None,
+       'scope':'Largest token accounts, including possible pools/exchanges; ownership is not identity or proof of manipulation.'}
+ s.execute('INSERT OR REPLACE INTO evidence VALUES(?,?,?,?)',('mint:'+choice,'',encode(data),now()))
+ s.event('token_evidence','Supply, authority and largest-account snapshot collected')
+ return data
+
 def error_category(error):
  text=str(error).lower()
  if isinstance(error,Deferred):return 'budget_deferred'
@@ -405,6 +441,14 @@ def report_write(s,start,candidates,reviews,phase):
  for token in seeds:
   rows=[json.loads(x['payload']) for x in s.rows('SELECT payload FROM trades WHERE mint=?',(token['mint'],))]
   token['assessment']=token_assessment(rows,s.rows('SELECT liquidity FROM prices WHERE mint=?',(token['mint'],)))
+  evidence=s.rows('SELECT payload,t FROM evidence WHERE id=?',('mint:'+token['mint'],))
+  token['ownershipEvidence']=json.loads(evidence[0]['payload']) if evidence else None
+  if token['ownershipEvidence']:
+   ownership=token['ownershipEvidence']
+   if ownership.get('mintAuthority'):token['assessment']['flags'].append('mint_authority_active')
+   if ownership.get('freezeAuthority'):token['assessment']['flags'].append('freeze_authority_active')
+   if (ownership.get('top20AccountShare') or 0)>.8:token['assessment']['flags'].append('top20_accounts_over_80pct_including_pools')
+  if token['assessment']['flags']:token['assessment']['classification']='risk flags'
  errors=[[x['kind'],x['error']] for x in s.rows("SELECT kind,error FROM jobs WHERE status IN ('error','blocked')")]
  health=s.rows('SELECT * FROM health')
  errors += [[x['provider'],x['detail']] for x in health if x['status']!='ok']
@@ -441,6 +485,8 @@ def run(path='scout.db',seconds=1000):
  rpc_end=min(whole-150,time.time()+seconds*.20)
  if os.getenv('HELIUS_API_KEY'):
   c.deadline=max(time.time()+1,rpc_end)
+  try:enrich_token(s,c)
+  except Exception as e:s.event('token_evidence_error',str(e))
   for entry in s.rows('SELECT wallet FROM investigations ORDER BY last_rpc,selected,wallet'):
    if time.time()+5>=c.deadline:break
    try:

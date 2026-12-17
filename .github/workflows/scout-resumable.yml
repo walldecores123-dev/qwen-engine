@@ -40,7 +40,7 @@ jobs:
           umask 077
           key="${SCOUT_KEY:-$NVIDIA_API_KEY}"
           test -n "$key"
-          runs=$(gh api "repos/${{ github.repository }}/actions/runs?branch=wallet-scout-agent&status=completed&per_page=100" --jq '.workflow_runs[] | select(.name == "Scout resumable validation" and .conclusion != "cancelled") | .id')
+          runs=$(gh api "repos/${{ github.repository }}/actions/runs?status=completed&per_page=100" --jq '.workflow_runs[] | select(.name == "Scout resumable validation" and .conclusion != "cancelled") | .id')
           for prior in $runs; do
             artifact=$(gh api "repos/${{ github.repository }}/actions/runs/$prior/artifacts" --jq '[.artifacts[] | select(.name == "scout-state" and .expired == false)][0].id // empty')
             if test -z "$artifact"; then continue; fi
@@ -109,6 +109,12 @@ jobs:
           if-no-files-found: error
 
 
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scout-dashboard
+          path: scout/Dashboard.html
+          retention-days: 90
       - name: Publish aggregate telemetry
         if: always()
         env:
