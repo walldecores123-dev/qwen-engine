@@ -76,6 +76,9 @@ jobs:
           selected={row[0] for row in db.execute("SELECT wallet FROM investigations")}
           for w in (x for x in r['wallets'] if x['w'] in selected):
               print('CANDIDATE',json.dumps({'address':w['w'],'type':w['candidateType'],'grossSampleUSD':w['realized'],'historyDays':w['coverage']['days'],'qualified':w['qualified'],'reasons':w['qualificationReasons'][:8]}))
+          ranked=sorted((x for x in r['wallets'] if x['realized']>0),key=lambda x:(x['realized'],x['closed'],x['tradeCount']),reverse=True)
+          for x in ranked[:10]:
+              print('SAMPLE',json.dumps({'address':x['w'],'grossSampleUSD':x['realized'],'closed':x['closed'],'trades':x['tradeCount'],'historyDays':x['coverage']['days'],'qualified':x['qualified'],'reasons':x['qualificationReasons'][:6]}))
           for h in r['health']:print('HEALTH',json.dumps(h))
           for a,b in r['errors']:
               if 'schema' in b:print('ERROR',b)
