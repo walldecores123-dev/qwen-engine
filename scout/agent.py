@@ -285,7 +285,7 @@ def verify(s,c,w):
   r=json.loads(row['payload']);key='rpc:'+r['signature']
   existing=s.rows('SELECT payload FROM evidence WHERE id=?',(key,))
   if existing: evidence.append(key);continue
-  tx=c.rpc('getTransaction',[r['signature'],{'encoding':'jsonParsed','maxSupportedTransactionVersion':0,'commitment':'finalized'}])
+  tx=c.rpc('getTransaction',[r['signature'],{'encoding':'jsonParsed','maxSupportedTransactionVersion':1,'commitment':'finalized'}])
   if tx is None:raise ValueError('Transaction unavailable from RPC')
   s.execute('INSERT OR REPLACE INTO evidence VALUES(?,?,?,?)',(key,w,encode(tx),now()));evidence.append(key)
  return {'evidence':evidence,'scope':'up to four finalized transactions; full reconciliation pending'}
@@ -318,7 +318,7 @@ def verify_history(s,c,w):
   if item['blockTime']<cutoff:reached=True;break
   signature=item['signature'];eid='rpc:'+signature
   existing=s.rows('SELECT payload FROM evidence WHERE id=?',(eid,))
-  tx=json.loads(existing[0]['payload']) if existing else c.rpc('getTransaction',[signature,{'encoding':'jsonParsed','maxSupportedTransactionVersion':0,'commitment':'finalized'}])
+  tx=json.loads(existing[0]['payload']) if existing else c.rpc('getTransaction',[signature,{'encoding':'jsonParsed','maxSupportedTransactionVersion':1,'commitment':'finalized'}])
   if tx is None:raise ValueError('RPC history transaction missing')
   if not existing:s.execute('INSERT OR REPLACE INTO evidence VALUES(?,?,?,?)',(eid,w,encode(tx),now()))
   s.execute('INSERT OR IGNORE INTO wallet_evidence VALUES(?,?)',(w,eid))
