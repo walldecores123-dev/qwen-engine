@@ -40,9 +40,9 @@ class ResearchTests(unittest.TestCase):
   s=Store(':memory:');w={'w':'w','tokens':[]};called=[]
   def fake(s,c,w,model,role):
    called.append(model)
-   if model.endswith('flash'):raise ValueError('ai HTTP 404')
+   if model.endswith('30b-a3b'):raise ValueError('ai HTTP 404')
    return {'model':model,'note':'review','wallet':'w'}
-  with patch.dict('os.environ',{'NVIDIA_API_KEY':'test'}),patch('agent.ai_review',side_effect=fake):
+  with patch.dict('os.environ',{'NVIDIA_API_KEY':'test'}),patch('agent.ai_review',side_effect=fake),patch('agent.available_models',return_value=['nvidia/nemotron-3.5-lightning-30b-a3b','nvidia/nemotron-3-ultra-550b-a55b','minimaxai/minimax-m3.1-flash','test/fallback']):
    reviews=investigate(s,None,[w])
   self.assertEqual(len(reviews),3)
   good=[r['model'] for r in reviews if r.get('note')]

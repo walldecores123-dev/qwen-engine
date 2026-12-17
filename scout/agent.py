@@ -7,7 +7,7 @@ decimal.getcontext().prec=40
 SOL='So11111111111111111111111111111111111111112'
 USDC='EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
 CASH={SOL,USDC}
-MODELS=['minimaxai/minimax-m3.1-flash','mistralai/mistral-large-4-1t-a52b','deepseek-ai/deepseek-v3.2']
+MODELS=['nvidia/nemotron-3.5-lightning-30b-a3b','nvidia/nemotron-3-ultra-550b-a55b','minimaxai/minimax-m3.1-flash']
 MODEL_POOL=MODELS+['minimaxai/minimax-m2.5','mistralai/mistral-large-3-675b-instruct-2512','nvidia/nemotron-3.5-lightning-30b-a3b']
 ROLES=['consistency screening','transaction and risk investigation','independent accounting audit']
 def now(): return int(time.time())
@@ -108,7 +108,7 @@ class Client:
   key=os.getenv('HELIUS_API_KEY')
   if not key:raise Deferred('HELIUS_API_KEY missing')
   r=self.request('rpc','https://mainnet.helius-rpc.com/?api-key='+key,{'jsonrpc':'2.0','id':1,'method':method,'params':params},{'Content-Type':'application/json'})
-  if 'error' in r:raise ValueError('RPC error '+str(r['error'].get('code')))
+  if 'error' in r:raise ValueError('RPC '+method+' error '+str(r['error'].get('code'))+': '+str(r['error'].get('message',''))[:140])
   return r.get('result')
 def normalize(r):
  m=r['Pair']['Token']['Address'];q=r['Pair']['QuoteToken']['Address'];side=r['Side']
@@ -297,7 +297,7 @@ def verify_history(s,c,w):
  def save():s.execute('INSERT OR REPLACE INTO evidence VALUES(?,?,?,?)',(key,w,encode(state),now()))
  if not state.get('accounts_discovered'):
   accounts=[]
-  for program in ('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA','TokenzQdBNbLqP5VEhdkAS6EPFhXjEB2nFPxZqR9Cz'):
+  for program in ('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA','TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb'):
    result=c.rpc('getTokenAccountsByOwner',[w,{'programId':program},{'encoding':'jsonParsed','commitment':'finalized'}])
    accounts.extend(x['pubkey'] for x in result['value'])
   state['addresses']=list(dict.fromkeys(state['addresses']+accounts));state['accounts_discovered']=True;save()
@@ -365,7 +365,7 @@ def error_category(error):
  text=str(error).lower()
  if isinstance(error,Deferred):return 'budget_deferred'
  if '401' in text or '403' in text:return 'authentication_or_access'
- if '404' in text:return 'model_unavailable'
+ if '404' in text or '410' in text:return 'model_unavailable'
  if '429' in text:return 'rate_limited'
  if 'timeout' in text:return 'timeout'
  if 'format' in text or 'json' in text:return 'invalid_response'
@@ -392,8 +392,8 @@ def ai_review(s,c,w,model,role):
  {'role':'user','content':encode({'evidence_id':eid,'data':evidence})}]
  for attempt in range(2):
   r=c.request('ai','https://integrate.api.nvidia.com/v1/chat/completions',
-   {'model':model,'max_tokens':2048,'messages':messages},
-   {'Authorization':'Bearer '+os.environ['NVIDIA_API_KEY'],'Content-Type':'application/json'},timeout=45)
+   {'model':model,'max_tokens':4096,'messages':messages,**({'chat_template_kwargs':{'enable_thinking':False}} if 'nemotron' in model or 'qwen' in model else {})},
+   {'Authorization':'Bearer '+os.environ['NVIDIA_API_KEY'],'Content-Type':'application/json'},timeout=90)
   answer_text=(r.get('choices') or [{}])[0].get('message',{}).get('content') or ''
   try:answer=parse_review(answer_text,[eid])
   except (ValueError,TypeError):
@@ -404,17 +404,35 @@ def ai_review(s,c,w,model,role):
   s.execute('INSERT OR REPLACE INTO reviews VALUES(?,?,?,?,?)',(fingerprint,model,w['w'],encode(result),now()))
   return result
 
+def available_models(s,c):
+ # Explicit general reasoning/code families only. Never substitute a safety classifier.
+ cached=s.rows("SELECT payload,t FROM evidence WHERE id='model-catalog'")
+ if cached and now()-cached[0]['t']<86400:return json.loads(cached[0]['payload'])
+ try:
+  data=c.request('ai','https://integrate.api.nvidia.com/v1/models',headers={'Authorization':'Bearer '+os.environ['NVIDIA_API_KEY']})
+  ids=[x['id'] for x in data.get('data',[]) if isinstance(x.get('id'),str)]
+  preferred=MODELS+MODEL_POOL
+  eligible=[m for m in ids if re.search(r'(qwen.*(?:235b|397b)|kimi-k[23]|glm-[45]|deepseek-v[34]|mistral-large|nemotron-3.*(?:super|ultra|lightning)|minimax-m[23])',m,re.I) and not re.search(r'(embed|guard|reward|vision|safety)',m,re.I)]
+  selected=list(dict.fromkeys([m for m in preferred if m in ids]+sorted(eligible)))
+  if not selected:raise ValueError('No eligible reasoning models in catalog')
+  s.execute('INSERT OR REPLACE INTO evidence VALUES(?,?,?,?)',('model-catalog','',encode(selected),now()))
+  print('MODEL_CATALOG',encode(selected),flush=True)
+  return selected
+ except Exception as e:
+  s.event('model_catalog_error',error_category(e))
+  return list(dict.fromkeys(MODELS+MODEL_POOL))
+
 def investigate(s,c,candidates):
  if not candidates:return []
  if not os.getenv('NVIDIA_API_KEY'):return [{'role':r,'error':'NVIDIA_API_KEY missing','category':'authentication_or_access'} for r in ROLES]
  queue=s.rows('SELECT wallet FROM investigations ORDER BY last_ai,selected,wallet')
  by={x['w']:x for x in candidates}
  w=next((by[x['wallet']] for x in queue if x['wallet'] in by),candidates[0])
- reviews=[];chosen=set()
+ reviews=[];chosen=set();pool=available_models(s,c)
  for index,role in enumerate(ROLES):
   failures=[];result=None
   preferred=MODELS[index]
-  for model in [preferred]+[m for m in MODEL_POOL if m!=preferred]:
+  for model in ([preferred] if preferred in pool else [])+[m for m in pool if m!=preferred]:
    if model in chosen:continue
    cooldown=s.rows('SELECT v FROM meta WHERE k=?',('model:'+model,))
    if cooldown and int(cooldown[0]['v'])>now():continue
@@ -478,11 +496,11 @@ def run(path='scout.db',seconds=1000):
  s=Store(path);start=now();c=Client(s,seconds);s.event('run','Started bounded research scan')
  s.execute("UPDATE jobs SET status='pending' WHERE status='error' AND updated<?",(now()-3600,))
  prices(s,c);plan(s)
- whole=c.deadline;c.deadline=min(whole,time.time()+seconds*.45)
+ whole=c.deadline;c.deadline=min(whole,time.time()+seconds*.30)
  pump(s,c,stop_at=c.deadline-5)
  c.deadline=whole;plan(s);candidates=wallets(s)
  report_write(s,start,candidates,[],'collecting')
- rpc_end=min(whole-150,time.time()+seconds*.20)
+ rpc_end=min(whole-150,time.time()+seconds*.15)
  if os.getenv('HELIUS_API_KEY'):
   c.deadline=max(time.time()+1,rpc_end)
   try:enrich_token(s,c)
