@@ -443,11 +443,14 @@ def investigate(s,c,candidates):
  for index,role in enumerate(ROLES):
   failures=[];result=None
   preferred=MODELS[index]
-  for model in (([preferred] if preferred in pool else [])+[m for m in pool if m!=preferred])[:2]:
+  attempted=0
+  for model in ([preferred] if preferred in pool else [])+[m for m in pool if m!=preferred]:
    if c is not None and time.time()+8>=c.deadline:break
    if model in chosen:continue
    cooldown=s.rows('SELECT v FROM meta WHERE k=?',('model:'+model,))
    if cooldown and int(cooldown[0]['v'])>now():continue
+   if attempted>=2:break
+   attempted+=1
    try:
     result=ai_review(s,c,w,model,role);chosen.add(model)
     s.execute('INSERT OR REPLACE INTO health VALUES(?,?,?,?)',('model:'+model,'ok','validated evidence response',now()))
