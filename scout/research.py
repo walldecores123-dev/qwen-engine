@@ -2,6 +2,7 @@
 import json, os, hashlib
 from decimal import Decimal as D
 from collections import defaultdict
+from accounting import keys as canonical_keys,portfolio_views
 SOL='So11111111111111111111111111111111111111112'
 USDC='EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
 CASH={SOL,USDC}
@@ -47,7 +48,7 @@ def owner_balances(tx,w,field):
  return dict(out),known
 
 def account_keys(tx):
- return [x.get('pubkey') if isinstance(x,dict) else x for x in tx['transaction']['message']['accountKeys']]
+ return canonical_keys(tx)
 
 def creator_evidence(tx,w):
  out=[]
@@ -69,7 +70,7 @@ def reconcile(s,w,trades,history):
  """
  records=s.rows("SELECT e.payload FROM evidence e JOIN wallet_evidence we ON we.id=e.id WHERE we.wallet=?",(w,))
  txs=[json.loads(r['payload']) for r in records]
- txs.sort(key=lambda x:(x.get('slot',0),x.get('transaction',{}).get('signatures',[''])[0]))
+ txs.sort(key=lambda x:(x.get('slot',0),x.get('transactionIndex',0),x.get('transaction',{}).get('signatures',[''])[0]))
  groups=defaultdict(list)
  for r in trades:groups[r['signature']].append(r)
  issues=set();fees=D(0);realized=D(0);lots={};positions={};creators=[];checked=0
@@ -79,6 +80,7 @@ def reconcile(s,w,trades,history):
    sol_rates.append((r['t'],D(r['usd'])/D(r['quoteAmount'])))
  scope_start=history.get('scope_start',0);scope_end=history.get('scope_end',0)
  used_txs=[t for t in txs if scope_start <= (t.get('blockTime') or 0) < scope_end]
+ views=portfolio_views(used_txs,w)
  if not history.get('done'):issues.add('rpc_history_incomplete')
  if history.get('unresolved_accounts'):issues.add('closed_or_external_token_accounts_unresolved')
  if not used_txs:issues.add('no_finalized_transactions')
@@ -88,7 +90,8 @@ def reconcile(s,w,trades,history):
   seen.add(sig);meta=tx.get('meta')
   if not meta:issues.add('transaction_metadata_missing');continue
   keys=account_keys(tx)
-  pre,_=owner_balances(tx,w,'preTokenBalances');post,_=owner_balances(tx,w,'postTokenBalances')
+  pre,post,continuity_gap=views[sig]
+  if continuity_gap:issues.add('account_balance_continuity_gap')
   creators+=creator_evidence(tx,w)
   fee_lamports=D(str(meta.get('fee',0))) if keys and keys[0]==w else D(0)
   if fee_lamports:
@@ -125,7 +128,9 @@ def reconcile(s,w,trades,history):
      realized+=gain;p['pnl']+=gain;p['cyclePnl']+=gain
      lots[m]=[qty-amount,cost-basis]
      if qty==amount:
-      p['cycles']+=1;p['wins']+=p['cyclePnl']>0;p['days'].add(r['t']//86400);p['cyclePnl']=D(0)
+      p['cycles']+=1;p['wins']+=p['cyclePnl']>0
+      if p['cyclePnl']>0:p['days'].add(r['t']//86400)
+      p['cyclePnl']=D(0)
    if lots[m][0]!=after:issues.add('post_balance_mismatch')
   if rows:
    checked+=1
@@ -150,7 +155,7 @@ def reconcile(s,w,trades,history):
  for sig,rows in groups.items():
   if any(scope_start<=r['t']<scope_end for r in rows) and sig not in seen:issues.add('indexed_transaction_not_verified')
  slots=[x.get('slot') for x in used_txs if x['transaction']['signatures'][0] in groups]
- if len(slots)!=len(set(slots)):issues.add('same_slot_execution_order_unresolved')
+ if len(slots)!=len(set(slots)) and any('transactionIndex' not in x for x in used_txs if x.get('slot') in slots):issues.add('same_slot_execution_order_unresolved')
  gross=float(realized);net=float(realized-fees) if not issues else None
  return {'status':'reconciled' if not issues else 'incomplete','netRealizedUSD':net,'grossMatchedUSD':gross,
          'feesUSD':float(fees),'issues':sorted(issues),'verifiedSwapTransactions':checked,'transactions':len(used_txs),

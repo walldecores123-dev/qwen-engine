@@ -1,0 +1,64 @@
+import unittest,json
+from unittest.mock import patch
+from agent import Store,plan,Client
+from history import get_scan,commit_page,request_options,validate_page
+from accounting import portfolio_views
+from analysis import evidence_bundle
+
+def tx(sig,t=1,slot=1):
+ return {'slot':slot,'blockTime':t,'transactionIndex':0,
+ 'transaction':{'signatures':[sig],'message':{'accountKeys':['w'],'instructions':[]}},
+ 'meta':{'err':None,'fee':0,'preBalances':[0],'postBalances':[0],
+ 'preTokenBalances':[],'postTokenBalances':[]}}
+
+class BulkTests(unittest.TestCase):
+ def test_page_resume_and_terminal(self):
+  s=Store(':memory:');scan=get_scan(s,'w',0,100)
+  commit_page(s,scan,{'data':[tx('a')],'paginationToken':'next'})
+  scan=get_scan(s,'w',0,999)
+  self.assertEqual(scan['scope_end'],100);self.assertEqual(scan['cursor'],'next')
+  commit_page(s,scan,{'data':[tx('b',2,2)],'paginationToken':None})
+  self.assertEqual(len(s.rows('select * from wallet_evidence')),2)
+  state=json.loads(s.rows("select payload from evidence where id='rpc-history-v2:w'")[0]['payload'])
+  self.assertTrue(state['done'])
+ def test_replay_idempotent(self):
+  s=Store(':memory:');scan=get_scan(s,'w',0,100)
+  page={'data':[tx('a')],'paginationToken':'next'}
+  self.assertTrue(commit_page(s,scan,page));self.assertFalse(commit_page(s,scan,page))
+  self.assertEqual(len(s.rows('select * from wallet_evidence')),1)
+ def test_invalid_page_atomic(self):
+  s=Store(':memory:');scan=get_scan(s,'w',0,100)
+  with self.assertRaises(ValueError):commit_page(s,scan,{'data':[tx('a'),tx('bad',101)],'paginationToken':None})
+  self.assertEqual(s.rows('select * from wallet_evidence'),[])
+  self.assertEqual(get_scan(s,'w',0,100)['pages'],0)
+ def test_stalled_and_malformed(self):
+  scan={'cursor':'x','scope_start':0,'scope_end':100}
+  for page in ({'data':[],'paginationToken':'x'},{'error':'bad'}):
+   with self.assertRaises(ValueError):validate_page(page,scan)
+ def test_failed_transactions_not_filtered(self):
+  options=request_options({'cursor':None,'scope_start':0,'scope_end':100},100)
+  self.assertNotIn('status',options['filters'])
+  self.assertEqual(options['filters']['tokenAccounts'],'all')
+ def test_pinned_wallet(self):
+  s=Store(':memory:');s.execute("insert into investigations(wallet,selected) values('old',0)")
+  replacement={'w':'new','realized':999,'closed':1,'stress':999,'qualified':False}
+  with patch('agent.wallets',return_value=[replacement]):plan(s)
+  self.assertTrue(s.rows("select * from investigations where wallet='old'"))
+ def test_credit_ceiling(self):
+  s=Store(':memory:');c=Client(s);c.policy['rpc']=(1000000,10,100)
+  c.admit('rpc',10)
+  with self.assertRaises(Exception):c.admit('rpc',1)
+ def test_untouched_account_preserved(self):
+  a=tx('a');b=tx('b',2,2)
+  for record in (a,b):record['transaction']['message']['accountKeys']=['w','A','B']
+  def bal(i,amount):return {'owner':'w','mint':'m','accountIndex':i,'uiTokenAmount':{'amount':str(amount),'decimals':0}}
+  a['meta']['preTokenBalances']=[bal(1,2),bal(2,3)]
+  a['meta']['postTokenBalances']=[bal(1,2),bal(2,3)]
+  b['meta']['preTokenBalances']=[bal(1,2)];b['meta']['postTokenBalances']=[bal(1,1)]
+  views=portfolio_views([a,b],'w')
+  self.assertEqual(views['b'][0]['m'],5);self.assertEqual(views['b'][1]['m'],4)
+ def test_ai_all_positions(self):
+  s=Store(':memory:');w={'w':'w','tokens':[{'mint':str(i)} for i in range(100)]}
+  bundle=evidence_bundle(s,w)
+  self.assertEqual(len(bundle['aggregates']['positions']),100)
+if __name__=='__main__':unittest.main()

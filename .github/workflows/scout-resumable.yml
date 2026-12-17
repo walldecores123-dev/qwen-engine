@@ -60,7 +60,11 @@ jobs:
           BITQUERY_PLAN_RPM: ${{ vars.BITQUERY_PLAN_RPM }}
           NVIDIA_PLAN_RPM: ${{ vars.NVIDIA_PLAN_RPM }}
           SCOUT_RUN_SECONDS: '600'
-          SCOUT_BQ_REQUESTS: '24'
+          SCOUT_BQ_REQUESTS: '12'
+          SCOUT_HISTORY_SECONDS: '360'
+          SCOUT_HISTORY_PAGE_SIZE: '100'
+          SCOUT_RPC_CREDITS_PER_RUN: '600'
+          SCOUT_AI_INPUT_BYTES: '60000'
         run: |
           umask 077
           python -u scout/agent.py >private-run.log 2>&1
@@ -80,6 +84,8 @@ jobs:
           for x in ranked[:10]:
               print('SAMPLE',json.dumps({'address':x['w'],'grossSampleUSD':x['realized'],'closed':x['closed'],'trades':x['tradeCount'],'historyDays':x['coverage']['days'],'qualified':x['qualified'],'reasons':x['qualificationReasons'][:6]}))
           for h in r['health']:print('HEALTH',json.dumps(h))
+          for e in r['events']:
+              if e['stage'] in ('history_page','history_deferred','bulk_access','selected_batch','model','review_deferred'):print('PROGRESS',json.dumps(e))
           for a,b in r['errors']:
               if 'schema' in b:print('ERROR',b)
           PY
