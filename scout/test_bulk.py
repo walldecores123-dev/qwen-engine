@@ -61,6 +61,13 @@ class BulkTests(unittest.TestCase):
   s=Store(':memory:');w={'w':'w','tokens':[{'mint':str(i)} for i in range(100)]}
   bundle=evidence_bundle(s,w)
   self.assertEqual(len(bundle['aggregates']['positions']),100)
+ def test_unknown_owner_retained_across_pages(self):
+  s=Store(':memory:');scan=get_scan(s,'w',0,100);record=tx('a')
+  record['meta']['preTokenBalances']=[{'mint':'x'}]
+  commit_page(s,scan,{'data':[record],'paginationToken':'next'})
+  scan=get_scan(s,'w',0,100);commit_page(s,scan,{'data':[tx('b',2,2)],'paginationToken':None})
+  state=json.loads(s.rows("select payload from evidence where id='rpc-history-v2:w'")[0]['payload'])
+  self.assertTrue(state['unresolved_accounts'])
  def test_ai_chunks_keep_position_coverage(self):
   s=Store(':memory:');w={'w':'w','tokens':[{'mint':str(i),'text':'x'*100} for i in range(200)]}
   with patch.dict('os.environ',{'SCOUT_AI_INPUT_BYTES':'8000'}):chunks=evidence_bundles(s,w)

@@ -51,7 +51,8 @@ def enrich_trades(s,w,rows,scope):
   if sig in existing or meta.get('err') is not None or not isinstance(t,int):continue
   if not scope.get('scope_start',0)<=t<scope.get('scope_end',0):continue
   instructions=tx['transaction']['message'].get('instructions',[])
-  if not any(i.get('programId')==JUPITER for i in instructions):continue
+  if sum(i.get('programId')==JUPITER for i in instructions)!=1:continue
+  if any(i.get('programId') not in (JUPITER,'ComputeBudget111111111111111111111111111111') for i in instructions):continue
   ks=keys(tx)
   if w not in ks:continue
   pre=balances(tx,w,'preTokenBalances');post=balances(tx,w,'postTokenBalances')

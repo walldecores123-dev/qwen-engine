@@ -189,7 +189,7 @@ def wallets(s,account=False):
   score=ledger(r);cov=coverage(s,w)
   state=history_state(s,w)
   accounting=reconcile(s,w,enrich_trades(s,w,r,state),state) if account and state else {'status':'not started','netRealizedUSD':None,'issues':['rpc_reconciliation_pending']}
-  score.update({'w':w,'coverage':cov,'accounting':accounting,'tradeCount':len(r),
+  score.update({'w':w,'coverage':cov,'accounting':accounting,'rawHistory':state,'tradeCount':len(r),
                 'holdingCount':sum(x['openCost']>0 for x in score['tokens']),
                 'largestTradeUSD':max((float(x['usd']) for x in r if x['valid']),default=0),
                 'creatorEvidence':accounting.get('creators',[]),'creatorStatus':'initial mint authority observed' if accounting.get('creators') else 'unknown'})
@@ -453,16 +453,16 @@ def available_models(s,c):
   s.event('model_catalog_error',error_category(e))
   return list(dict.fromkeys(MODELS+MODEL_POOL))
 
-def investigate(s,c,candidates):
+def investigate(s,c,candidates,roles=None):
  if not candidates:return []
  if not os.getenv('NVIDIA_API_KEY'):return [{'role':r,'error':'NVIDIA_API_KEY missing','category':'authentication_or_access'} for r in ROLES]
  queue=s.rows('SELECT wallet FROM investigations ORDER BY last_ai,selected,wallet')
  by={x['w']:x for x in candidates}
  w=next((by[x['wallet']] for x in queue if x['wallet'] in by),candidates[0])
  reviews=[];chosen=set();pool=available_models(s,c)
- for index,role in enumerate(ROLES):
+ for index,role in enumerate(roles or ROLES):
   failures=[];result=None
-  preferred=MODELS[index]
+  preferred=MODELS[ROLES.index(role)]
   attempted=0
   for model in ([preferred] if preferred in pool else [])+[m for m in pool if m!=preferred]:
    if c is not None and time.time()+8>=c.deadline:break
@@ -537,7 +537,7 @@ def run(path='scout.db',seconds=1000):
  s.execute("UPDATE jobs SET status='pending' WHERE status='error' AND updated<?",(now()-3600,))
  whole=c.deadline
  plan(s)
- selected=[x['wallet'] for x in s.rows('SELECT wallet FROM investigations ORDER BY last_rpc,selected,wallet')]
+ selected=[x['wallet'] for x in s.rows('SELECT wallet FROM investigations ORDER BY selected,wallet')]
  s.event('selected_batch',encode(selected))
  c.deadline=min(whole-120,time.time()+float(os.getenv('SCOUT_HISTORY_SECONDS',str(seconds*.60))))
  if os.getenv('HELIUS_API_KEY'):
@@ -549,8 +549,20 @@ def run(path='scout.db',seconds=1000):
  candidates=wallets(s,account=True)
  report_write(s,start,candidates,[],'reviewing')
  reviews=[]
- try:reviews=investigate(s,c,candidates)
- except Exception as e:s.event('review_deferred',str(e))
+ by={w['w']:w for w in candidates}
+ for entry in s.rows('SELECT wallet FROM investigations ORDER BY selected,wallet'):
+  if time.time()+10>=c.deadline:break
+  wallet=entry['wallet']
+  if wallet not in by:continue
+  key='review-role:'+wallet
+  saved=s.rows('SELECT v FROM meta WHERE k=?',(key,))
+  index=int(saved[0]['v']) if saved else 0
+  try:
+   outcome=investigate(s,c,[by[wallet]],roles=[ROLES[index%len(ROLES)]])
+   reviews.extend(outcome)
+   if outcome and outcome[0].get('note'):
+    s.execute('INSERT OR REPLACE INTO meta VALUES(?,?)',(key,str(index+1)))
+  except Exception as e:s.event('review_deferred',str(e))
  s.event('run','Finished; unresolved evidence remains explicit')
  report=report_write(s,start,candidates,reviews,'completed');s.checkpoint()
  print('RESULT',encode({k:report[k] for k in ('tracked','totalWallets','selectedWallets','qualified','researchStatus')}),flush=True)

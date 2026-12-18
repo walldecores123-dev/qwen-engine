@@ -83,9 +83,11 @@ def commit_page(s,scan,result):
    s.db.execute('INSERT OR IGNORE INTO wallet_evidence VALUES(?,?)',(scan['wallet'],eid))
   s.db.execute('INSERT INTO history_pages VALUES(?,?,?,?)',(scan['id'],key,cursor,fingerprint))
   count=s.db.execute('SELECT COUNT(*) FROM wallet_evidence WHERE wallet=?',(scan['wallet'],)).fetchone()[0]
+  prior=s.db.execute('SELECT payload FROM evidence WHERE id=?',('rpc-history-v2:'+scan['wallet'],)).fetchone()
+  prior_unknown=json.loads(prior[0]).get('unresolved_accounts',False) if prior else False
   state={'done':cursor is None,'scope_start':scan['scope_start'],'scope_end':scan['scope_end'],
    'transactions':count,'provider':scan['provider'],'pages':scan['pages']+1,
-   'account_scope':'provider-indexed owner and token accounts','unresolved_accounts':False,
+   'account_scope':'provider-indexed owner and token accounts','unresolved_accounts':prior_unknown or any(not b.get('owner') for tx in records for field in ('preTokenBalances','postTokenBalances') for b in tx['meta'].get(field,[])),
    'limits':'Provider-indexed token-account history; external wallet ownership and acquisition basis require separate evidence.'}
   s.db.execute('INSERT OR REPLACE INTO evidence VALUES(?,?,?,?)',('rpc-history-v2:'+scan['wallet'],scan['wallet'],encoded(state),int(time.time())))
   s.db.execute('UPDATE history_scans SET cursor=?,state=?,pages=pages+1,tx_count=?,updated=? WHERE id=?',
@@ -130,6 +132,9 @@ def collect_history(s,c,wallets,legacy,days=90):
      previous=before[0]['payload'] if before else None
      state=legacy(s,c,w);changed=encoded(state)!=previous and not state.get('done')
     progress=progress or changed
+    if use_bulk and changed:
+     s.execute('UPDATE investigations SET last_rpc=? WHERE wallet=?',(int(time.time()),w))
+     break
     s.execute('UPDATE investigations SET last_rpc=? WHERE wallet=?',(int(time.time()),w))
    except Exception as e:
     s.event('history_deferred',w+' '+str(e)[:180]);blocked.add(w)
