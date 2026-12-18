@@ -33,19 +33,23 @@ def seed_from_trades(s,wallet):
    quantity=D(str(r.get('quoteAmount') or 0))
    if quantity>0:record(s,SOL,r['t'],D(str(r['usd']))/quantity,'bitquery_executed_quote')
 
-def fetch_sol_chart(s,c,start,end):
+def fetch_chart(s,c,mint,start,end):
  """One bounded CoinGecko range per 90-day scope; optional key, never a claim of completeness."""
  migrate(s)
  if not os.getenv('COINGECKO_DEMO_API_KEY'):return 0
- key='coingecko:sol:'+str(start)+':'+str(end)
+ coin={SOL:'solana',USDC:'usd-coin'}.get(mint)
+ if coin is None:raise ValueError('unsupported price asset')
+ key='coingecko:'+coin+':'+str(start)+':'+str(end)
  if s.rows('SELECT 1 FROM meta WHERE k=?',(key,)):return 0
- url='https://api.coingecko.com/api/v3/coins/solana/market_chart/range?'+urllib.parse.urlencode(
+ url='https://api.coingecko.com/api/v3/coins/'+coin+'/market_chart/range?'+urllib.parse.urlencode(
   {'vs_currency':'usd','from':int(start),'to':int(end)})
  data=c.request('price',url,headers={'x-cg-demo-api-key':os.environ['COINGECKO_DEMO_API_KEY']})
  points=data.get('prices')
  if not isinstance(points,list) or not points:raise ValueError('historical price feed empty')
  for item in points:
   if not isinstance(item,list) or len(item)<2:raise ValueError('historical price schema')
-  record(s,SOL,int(item[0]/1000),item[1],'coingecko_sol_range')
+  record(s,mint,int(item[0]/1000),item[1],'coingecko_'+coin+'_range')
  s.execute('INSERT OR REPLACE INTO meta VALUES(?,?)',(key,str(int(time.time()))))
  return len(points)
+
+def fetch_sol_chart(s,c,start,end):return fetch_chart(s,c,SOL,start,end)

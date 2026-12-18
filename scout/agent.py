@@ -4,7 +4,7 @@ from collections import defaultdict
 from history import migrate,collect_history
 from accounting import enrich_trades
 from analysis import evidence_bundles,transaction_evidence
-from valuation import seed_from_trades,fetch_sol_chart
+from valuation import seed_from_trades,fetch_chart,USDC,SOL
 from research import HISTORY_DAYS, queue_windows, gaps, reconcile, qualify, token_assessment
 D=decimal.Decimal
 decimal.getcontext().prec=40
@@ -551,7 +551,9 @@ def run(path='scout.db',seconds=1000):
   for w in selected:seed_from_trades(s,w)
   try:
    bound=history_state(s,selected[0])
-   if bound:fetch_sol_chart(s,c,bound['scope_start'],bound['scope_end'])
+   if bound:
+    fetch_chart(s,c,SOL,bound['scope_start'],bound['scope_end'])
+    fetch_chart(s,c,USDC,bound['scope_start'],bound['scope_end'])
   except Exception as e:s.event('price_deferred',str(e)[:160])
  candidates=wallets(s,account=True)
  report_write(s,start,candidates,[],'reviewing')

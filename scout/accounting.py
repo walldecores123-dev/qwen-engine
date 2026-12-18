@@ -69,10 +69,8 @@ def enrich_trades(s,w,rows,scope):
   if len(assets)!=1 or len(cash)!=1:continue
   m=assets[0];q=cash[0];delta=changes[m];payment=changes[q]
   if delta*payment>=0:continue
-  # USD is only inferred from existing contemporaneous, indexed SOL pricing.
-  # USDC valuation needs a separate verified historical price; leave unresolved.
-  if q!=SOL:continue
-  quote=historical_rate(s,SOL,t,300)
+  # Quote needs a timestamped observation; do not assume a fixed stablecoin peg.
+  quote=historical_rate(s,q,t,300)
   if not quote:continue
   usd=abs(payment)*quote['usd']
   r={'id':'raw:'+sig+':'+w,'signature':sig,'index':0,'t':t,'w':w,'m':m,
