@@ -3,6 +3,7 @@ from unittest.mock import patch
 from agent import Store,plan,coverage,parse_review,investigate,report_write
 from research import gaps,queue_windows,qualify,reconcile,token_assessment,HISTORY_DAYS,SOL
 from agent import encode
+from valuation import record
 class ResearchTests(unittest.TestCase):
  def test_gaps(self):
   self.assertEqual(gaps(0,100,[(0,20),(10,40),(60,80)]),[[40,60],[80,100]])
@@ -81,6 +82,8 @@ class AccountingIntegrationTests(unittest.TestCase):
    key='rpc:'+record['transaction']['signatures'][0]
    s.execute('insert into evidence values(?,?,?,?)',(key,w,encode(record),0))
    s.execute('insert into wallet_evidence values(?,?)',(w,key))
+  record(s,SOL,1001,100,'fixture_executed_quote')
+  record(s,SOL,1002,100,'fixture_executed_quote')
   return s,w,rows,{'done':True,'scope_start':0,'scope_end':90*86400}
  def test_net_profit_deducts_fees(self):
   s,w,rows,h=self.fixture();result=reconcile(s,w,rows,h)
