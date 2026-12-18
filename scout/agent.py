@@ -31,6 +31,11 @@ class Store:
   CREATE TABLE IF NOT EXISTS trades(id TEXT PRIMARY KEY,t INTEGER,wallet TEXT,mint TEXT,payload TEXT);
   CREATE INDEX IF NOT EXISTS tw ON trades(wallet,t);
   CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,kind TEXT,address TEXT,start INTEGER,end INTEGER,status TEXT DEFAULT 'pending',updated INTEGER DEFAULT 0,error TEXT DEFAULT '');
+  CREATE INDEX IF NOT EXISTS price_lookup ON prices(mint,t DESC,liquidity DESC);
+  CREATE INDEX IF NOT EXISTS peak_lookup ON prices(pool,price DESC) WHERE liquidity>=5000;
+  CREATE INDEX IF NOT EXISTS trade_mint ON trades(mint);
+  CREATE INDEX IF NOT EXISTS job_lookup ON jobs(kind,status,address,start);
+  CREATE TABLE IF NOT EXISTS token_targets(mint TEXT PRIMARY KEY,anchor INTEGER,fallen INTEGER,served INTEGER DEFAULT 0);
   CREATE TABLE IF NOT EXISTS quota(provider TEXT,day TEXT,count INTEGER,next REAL,PRIMARY KEY(provider,day));
   CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY,t INTEGER,stage TEXT,message TEXT);
   CREATE TABLE IF NOT EXISTS evidence(id TEXT PRIMARY KEY,wallet TEXT,payload TEXT,t INTEGER);
@@ -55,7 +60,9 @@ class Store:
   with self.db:
    for r in rows:
     self.db.execute('INSERT INTO trades VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload',(r['id'],r['t'],r['w'],r['m'],encode(r)))
-    if mint(r['m']) and r['m'] not in CASH:self.db.execute('INSERT OR IGNORE INTO tokens(mint,first) VALUES(?,?)',(r['m'],now()))
+    for asset in (r['m'],r.get('quote')):
+     if mint(asset) and asset not in CASH:
+      self.db.execute('INSERT OR IGNORE INTO tokens(mint,first) VALUES(?,?)',(asset,now()))
    self.db.execute('UPDATE jobs SET status=?,updated=?,error=? WHERE id=?',(status,now(),error,j['id']))
  def checkpoint(self):
   self.db.execute('PRAGMA wal_checkpoint(TRUNCATE)');self.db.commit()
@@ -216,18 +223,25 @@ def prices(s,c):
   for x in data:
    if x.get('chainId')=='solana':s.add(x.get('tokenAddress'))
  except Exception as e:s.event('discovery',str(e))
- todo=s.rows('SELECT mint FROM tokens ORDER BY checked LIMIT 120')
+ todo=s.rows('SELECT mint FROM tokens ORDER BY checked,mint LIMIT 120')
  for i in range(0,len(todo),30):
   batch=[x['mint'] for x in todo[i:i+30]]
   try:
    pairs=c.request('dex','https://api.dexscreener.com/tokens/v1/solana/'+','.join(batch))
+   stamp=now()
    for p in pairs:
-    m=p.get('baseToken',{}).get('address');price=float(p.get('priceUsd') or 0);liq=float(p.get('liquidity',{}).get('usd') or 0)
+    m=p.get('baseToken',{}).get('address');price=float(p.get('priceUsd') or 0);liq=float((p.get('liquidity') or {}).get('usd') or 0)
     if m not in batch or price<=0 or p.get('chainId')!='solana':continue
-    s.execute('INSERT OR REPLACE INTO prices VALUES(?,?,?,?,?,?)',(p['pairAddress'],now(),m,price,liq,encode(p)))
+    s.execute('INSERT OR REPLACE INTO prices VALUES(?,?,?,?,?,?)',(p['pairAddress'],stamp,m,price,liq,encode(p)))
    for m in batch:s.execute('UPDATE tokens SET checked=? WHERE mint=?',(now(),m))
   except Deferred as e:s.event('quota',e);break
   except Exception as e:s.event('price',str(e))
+def number(value):
+ try:
+  v=float(value)
+  return v if -float('inf')<v<float('inf') else None
+ except (TypeError,ValueError,OverflowError):return None
+
 def seed_info(s):
  out=[]
  for token in s.rows('SELECT mint,checked FROM tokens ORDER BY checked DESC'):
@@ -237,9 +251,9 @@ def seed_info(s):
   # Three observations needed to establish an observed peak. No all-time claim.
   peak=min((x['price'] for x in previous),default=p['price']) if len(previous)==3 else None
   decline=1-p['price']/peak if peak else None
-  h24=payload.get('priceChange',{}).get('h24')
+  h24=number((payload.get('priceChange') or {}).get('h24'))
   fallen=bool((decline is not None and decline>=.7) or (h24 is not None and h24<=-70))
-  out.append({'mint':m,'fallen':fallen,'observedDrop':decline,'dailyChangePercent':h24,'lastPriceCheck':p['t']*1000,'liquidity':p['liquidity'],'marketCap':payload.get('marketCap'),'status':'stale' if now()-p['t']>3600 else 'low liquidity' if p['liquidity']<5000 else 'observed'})
+  out.append({'mint':m,'fallen':fallen,'observedDrop':decline,'dailyChangePercent':h24,'lastPriceCheck':p['t']*1000,'liquidity':p['liquidity'],'marketCap':number(payload.get('marketCap')),'status':'stale' if now()-p['t']>3600 else 'low liquidity' if p['liquidity']<5000 else 'observed'})
  return out
 def plan(s):
  end=(now()-300)//86400*86400
@@ -264,23 +278,50 @@ def plan(s):
  for entry in s.rows("SELECT wallet FROM investigations WHERE NOT EXISTS (SELECT 1 FROM meta WHERE k='investigated:'||wallet) ORDER BY selected,wallet"):
   pending=s.rows("SELECT COUNT(*) n FROM jobs WHERE kind='wallet' AND address=? AND status='pending'",(entry['wallet'],))[0]['n']
   queue_windows(s,'wallet',entry['wallet'],end-HISTORY_DAYS*86400,end,86400,max(0,4-pending))
- for token in sorted([x for x in seed_info(s) if x.get('fallen') or (x.get('marketCap') or 0)>=1000000],key=lambda x:(bool(x.get('fallen')),float(x.get('liquidity',0))),reverse=True)[:5]:
-  if token.get('fallen') or (token.get('marketCap') or 0)>=1000000:
-   pending=s.rows("SELECT COUNT(*) n FROM jobs WHERE kind='token' AND address=? AND status='pending'",(token['mint'],))[0]['n']
-   queue_windows(s,'token',token['mint'],end-HISTORY_DAYS*86400,end,86400,max(0,2-pending))
  market_end=(now()-300)//600*600
  queue_windows(s,'market','',market_end-600,market_end,600,1)
+
+def plan_tokens(s):
+ # Preserve the first qualifying snapshot across recovery or lost liquidity.
+ anchor=(now()-300)//600*600
+ with s.db:
+  for t in seed_info(s):
+   if t['fallen'] or (t.get('marketCap') or 0)>=1000000:
+    s.db.execute("""INSERT INTO token_targets(mint,anchor,fallen) VALUES(?,?,?)
+     ON CONFLICT(mint) DO UPDATE SET
+      anchor=CASE WHEN excluded.fallen>fallen THEN excluded.anchor ELSE anchor END,
+      fallen=max(fallen,excluded.fallen)""",(t['mint'],anchor,int(t['fallen'])))
+ # Bound queued pages, rotate across mints, and work backwards from detection.
+ slots=10-s.rows("SELECT count(*) n FROM jobs WHERE kind='token' AND status='pending'")[0]['n']
+ if slots<=0:return
+ for target in s.rows("""SELECT * FROM token_targets WHERE NOT EXISTS
+  (SELECT 1 FROM jobs WHERE kind='token' AND status='pending' AND address=token_targets.mint)
+  ORDER BY served,fallen DESC,mint"""):
+  m=target['mint'];end=target['anchor']
+  spans=s.rows("SELECT start,end FROM jobs WHERE kind='token' AND address=? AND status!='superseded'",(m,))
+  missing=gaps(end-HISTORY_DAYS*86400,end,[(j['start'],j['end']) for j in spans])
+  if not missing:continue
+  a,b=missing[-1];a=max(a,b-86400)
+  with s.db:
+   s.db.execute("""INSERT INTO jobs(id,kind,address,start,end) VALUES(?,'token',?,?,?)
+    ON CONFLICT(id) DO UPDATE SET status='pending' WHERE status='superseded'""",(digest(['token',m,a,b]),m,a,b))
+   s.db.execute('UPDATE token_targets SET served=1+(SELECT max(served) FROM token_targets) WHERE mint=?',(m,))
+  slots-=1
+  if not slots:break
 
 def pump(s,c,stop_at=None):
  # Wallet history gets half the slots, other work cannot starve it.
  for turn in range(36):
   made=False
-  for kind in ('wallet','wallet','token','market'):
+  for kind in ('token','market','wallet','wallet'):
    if stop_at is not None and time.time()>=stop_at:return
-   jobs=s.rows("SELECT * FROM jobs WHERE status='pending' AND kind=? ORDER BY start,updated,id LIMIT 1",(kind,))
+   jobs=s.rows("SELECT * FROM jobs WHERE status='pending' AND kind=? ORDER BY CASE WHEN kind='token' THEN coalesce((SELECT served FROM token_targets WHERE mint=jobs.address),0) ELSE start END,updated,start,id LIMIT 1",(kind,))
    if not jobs:continue
    made=True;j=jobs[0]
-   try:collect(s,c,j)
+   try:
+    collect(s,c,j)
+    if kind=='token':
+     s.execute('UPDATE token_targets SET served=1+(SELECT max(served) FROM token_targets) WHERE mint=?',(j['address'],))
    except Deferred as e:s.event('quota',e);return
    except Exception as e:
     s.execute("UPDATE jobs SET status='error',error=?,updated=? WHERE id=?",(str(e)[:250],now(),j['id']));s.event('history_error',str(e))
@@ -544,7 +585,7 @@ def run(path='scout.db',seconds=1000):
  if os.getenv('HELIUS_API_KEY'):
   collect_history(s,c,selected,verify_history,HISTORY_DAYS)
  c.deadline=min(whole-90,time.time()+seconds*.12)
- try:prices(s,c);pump(s,c,stop_at=c.deadline-5)
+ try:prices(s,c);plan_tokens(s);pump(s,c,stop_at=c.deadline-5)
  except Deferred as e:s.event('collection_deferred',str(e))
  c.deadline=whole-30
  if selected:
