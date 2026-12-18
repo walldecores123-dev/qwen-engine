@@ -272,7 +272,10 @@ def plan(s):
    s.execute('DELETE FROM investigations WHERE wallet=?',(old['wallet'],))
  active={x['wallet'] for x in s.rows('SELECT wallet FROM investigations')}
  ranked=[w for w in wallets(s) if w['realized']>0 and w['w'] not in active and not s.rows('SELECT 1 FROM meta WHERE k=?',('investigated:'+w['w'],))]
- ranked.sort(key=lambda w:(w['realized'],w['closed'],w['stress']),reverse=True)
+ signals=collapse_signals(s,now())
+ sample=crash_report(s,now(),signals)['positiveWallets'] if signals else []
+ priorities={x['wallet']:1+int(x['largeSample'])+2*int(x['repeatSample']) for x in sample}
+ ranked.sort(key=lambda w:(priorities.get(w['w'],0),w['realized'],w['closed'],w['stress']),reverse=True)
  for w in ranked[:max(0,5-len(active))]:
   s.execute('INSERT OR IGNORE INTO investigations(wallet,selected) VALUES(?,?)',(w['w'],now()))
  for entry in s.rows("SELECT wallet FROM investigations WHERE NOT EXISTS (SELECT 1 FROM meta WHERE k='investigated:'||wallet) ORDER BY selected,wallet"):
@@ -281,10 +284,84 @@ def plan(s):
  market_end=(now()-300)//600*600
  queue_windows(s,'market','',market_end-600,market_end,600,1)
 
+def five_month_start(end):
+ import calendar
+ d=datetime.datetime.fromtimestamp(end,datetime.timezone.utc)
+ y,m=divmod(d.year*12+d.month-1-5,12)
+ return int(d.replace(year=y,month=m+1,day=min(d.day,calendar.monthrange(y,m+1)[1])).timestamp())
+
+def historical_sample(s):
+ # Sweep a different 10 minute slice on each date before revisiting a date.
+ end=(now()-300)//600*600
+ start=five_month_start(end)
+ if s.rows("SELECT 1 FROM jobs WHERE kind='archive' AND status='pending'"):return
+ saved=s.rows("SELECT v FROM meta WHERE k='archive_cursor'")
+ i=int(saved[0]['v']) if saved else 0
+ n=(end-start)//86400
+ for _ in range(n):
+  b=start+((i*37)%n)*86400+((i//n)%144+1)*600
+  i+=1
+  if not s.rows("SELECT 1 FROM jobs WHERE kind IN ('market','archive') AND start=? AND end=?",(b-600,b)):
+   s.job('archive','',b-600,b)
+   break
+ s.execute("INSERT OR REPLACE INTO meta VALUES('archive_cursor',?)",(str(i),))
+
+def collapse_signals(s,end):
+ # Median hourly swap price, at least three traders per hour. Avoid single-print peaks.
+ from statistics import median
+ start=five_month_start(end)
+ hours=defaultdict(lambda:defaultdict(dict))
+ for row in s.db.execute('SELECT payload FROM trades WHERE t>=? AND t<?',(start,end)):
+  r=json.loads(row[0])
+  if not r.get('valid') or not r.get('amount') or not r.get('usd'):continue
+  hours[r['m']][r['t']//3600][r['w']]=D(r['usd'])/D(r['amount'])
+ signals={}
+ for m,buckets in hours.items():
+  series=[(h,median(b.values())) for h,b in sorted(buckets.items()) if len(b)>=3]
+  if len(series)<3:continue
+  peak=D(0);best=None
+  for k in range(2,len(series)):
+   candidate=min(series[k-2][1],series[k-1][1])
+   if candidate>peak:peak=candidate;h=series[k-1][0]
+   t,low=series[k]
+   if peak>0 and low<=peak*D('0.01') and (not best or low/peak<best[0]):
+    best=(low/peak,h,t,peak,low)
+  if not best:continue
+  _,h,t,peak,low=best
+  signals[m]=dict(peakHour=h*3600,lowHour=t*3600,drop=float(1-low/peak),
+   sampledHours=len(series),lastObservedHour=series[-1][0]*3600,
+   lastObservedDrop=float(1-series[-1][1]/peak),status='historical sample only')
+ return signals
+
+def crash_report(s,end,signals):
+ start=five_month_start(end);groups=defaultdict(list)
+ for m in signals:
+  for row in s.db.execute('SELECT payload FROM trades WHERE mint=? AND t>=? AND t<?',(m,start,end)):
+   r=json.loads(row[0]);groups[r['w'],m].append(r)
+ winners=defaultdict(list)
+ for (w,m),rows in groups.items():
+  x=ledger(rows)
+  if x['realized']<=0:continue
+  buys=[r['t'] for r in rows if r['valid'] and r['buy']]
+  winners[w].append(dict(mint=m,grossUSD=x['realized'],issues=x['issues'],
+   closed=bool(x['closed']),firstObservedBuy=min(buys),lastObservedSale=x['tokens'][0]['lastSale']//1000))
+ results=[]
+ for w,items in winners.items():
+  clean=[a for a in items if a['closed'] and not a['issues']]
+  results.append(dict(wallet=w,positiveSamples=items,largeSample=any(a['grossUSD']>=1000 for a in clean),
+   repeatSample=len(clean)>=3 and len({iso(a['lastObservedSale'])[:10] for a in clean})>=3,
+   observedExitsBeforeLow=sum(a['lastObservedSale']<signals[a['mint']]['lowHour'] for a in clean)))
+ return dict(start=start,end=end,coverage='partial',basis='gross samples before fees, not verified net profits',
+  tokens=signals,uniqueTraders=len({w for w,m in groups}),positiveWallets=results)
+
 def plan_tokens(s):
+ signals=collapse_signals(s,now())
  # Preserve the first qualifying snapshot across recovery or lost liquidity.
  anchor=(now()-300)//600*600
  with s.db:
+  for m in signals:
+   s.db.execute("""INSERT INTO token_targets(mint,anchor,fallen) VALUES(?,?,2)
+    ON CONFLICT(mint) DO UPDATE SET anchor=excluded.anchor,fallen=2 WHERE fallen<2""",(m,anchor))
   for t in seed_info(s):
    if t['fallen'] or (t.get('marketCap') or 0)>=1000000:
     s.db.execute("""INSERT INTO token_targets(mint,anchor,fallen) VALUES(?,?,?)
@@ -299,9 +376,14 @@ def plan_tokens(s):
   ORDER BY served,fallen DESC,mint"""):
   m=target['mint'];end=target['anchor']
   spans=s.rows("SELECT start,end FROM jobs WHERE kind='token' AND address=? AND status!='superseded'",(m,))
-  missing=gaps(end-HISTORY_DAYS*86400,end,[(j['start'],j['end']) for j in spans])
+  missing=gaps(five_month_start(end),end,[(j['start'],j['end']) for j in spans])
   if not missing:continue
-  a,b=missing[-1];a=max(a,b-86400)
+  a,b=missing[-1]
+  if m in signals:
+   pivot=signals[m]['lowHour']+3600
+   earlier=[(l,min(u,pivot)) for l,u in missing if l<pivot]
+   if earlier:a,b=earlier[-1]
+  a=max(a,b-86400)
   with s.db:
    s.db.execute("""INSERT INTO jobs(id,kind,address,start,end) VALUES(?,'token',?,?,?)
     ON CONFLICT(id) DO UPDATE SET status='pending' WHERE status='superseded'""",(digest(['token',m,a,b]),m,a,b))
@@ -313,7 +395,7 @@ def pump(s,c,stop_at=None):
  # Wallet history gets half the slots, other work cannot starve it.
  for turn in range(36):
   made=False
-  for kind in ('token','market','wallet','wallet'):
+  for kind in ('archive','token','wallet','market','wallet'):
    if stop_at is not None and time.time()>=stop_at:return
    jobs=s.rows("SELECT * FROM jobs WHERE status='pending' AND kind=? ORDER BY CASE WHEN kind='token' THEN coalesce((SELECT served FROM token_targets WHERE mint=jobs.address),0) ELSE start END,updated,start,id LIMIT 1",(kind,))
    if not jobs:continue
@@ -565,9 +647,12 @@ def report_write(s,start,candidates,reviews,phase):
   'historyProgress':{'active':len(active),'historyComplete':history_complete,'accountingComplete':accounting_complete},
   'quota':s.rows('SELECT * FROM quota WHERE day=?',(iso(now())[:10],)),
   'qualified':sum(x['qualified'] for x in candidates),'historyDays':HISTORY_DAYS}
+ report['fiveMonthCrashes']=crash_report(s,start,collapse_signals(s,start))
  with open('report.json.tmp','w') as f:json.dump(report,f)
  os.replace('report.json.tmp','report.json')
  public={k:report[k] for k in ('schemaVersion','runId','commit','stamp','updatedAt','executionStatus','researchStatus','tracked','totalWallets','selectedWallets','qualified','jobs','health','historyDays')}
+ crash=report['fiveMonthCrashes']
+ s.event('crash_summary',encode({'tokens':len(crash['tokens']),'traders':crash['uniqueTraders'],'positive':len(crash['positiveWallets'])}))
  public['reviewCount']=sum(bool(x.get('note')) for x in reviews);public['errorCount']=len(errors)
  # Aggregate telemetry only: wallet and transaction records remain encrypted.
  with open('status.json.tmp','w') as f:json.dump(public,f)
@@ -585,7 +670,7 @@ def run(path='scout.db',seconds=1000):
  if os.getenv('HELIUS_API_KEY'):
   collect_history(s,c,selected,verify_history,HISTORY_DAYS)
  c.deadline=min(whole-90,time.time()+seconds*.12)
- try:prices(s,c);plan_tokens(s);pump(s,c,stop_at=c.deadline-5)
+ try:prices(s,c);historical_sample(s);plan_tokens(s);pump(s,c,stop_at=c.deadline-5)
  except Deferred as e:s.event('collection_deferred',str(e))
  c.deadline=whole-30
  if selected:
