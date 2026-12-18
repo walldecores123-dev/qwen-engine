@@ -104,6 +104,38 @@ class DiscoveryTests(unittest.TestCase):
   agent.plan_tokens(s)
   self.assertFalse(s.rows('select * from token_targets'))
 
+class CrashTests(unittest.TestCase):
+ def test_calendar_and_crash(self):
+  import agent
+  end=int(agent.datetime.datetime.fromisoformat('2026-07-31T00:00:00+00:00').timestamp())
+  self.assertEqual(agent.iso(agent.five_month_start(end))[:10],'2026-02-28')
+  s=agent.Store(':memory:');self.addCleanup(s.db.close)
+  s.job('archive','',end-86400,end)
+  j=s.rows('select * from jobs')[0]
+  def save(prices):
+   rows=[]
+   for i,price in enumerate(prices):
+    for c in 'ABC':
+     key=c+str(i)
+     rows.append(dict(id=key,signature=key,index=0,t=end-(6-i)*3600,w=c*32,m='D'*32,
+      valid=True,buy=i in (0,3),amount='1',usd=str(price)))
+   s.commit_page(j,rows)
+  save([1,1000,1])
+  self.assertFalse(agent.collapse_signals(s,end))
+  save([1,1100,1100,11,1200])
+  signals=agent.collapse_signals(s,end)
+  self.assertEqual(signals['D'*32]['drop'],.99)
+  result=agent.crash_report(s,end,signals)
+  self.assertEqual(result['uniqueTraders'],3)
+  self.assertEqual(len(result['positiveWallets']),3)
+  self.assertFalse(result['positiveWallets'][0]['repeatSample'])
+  self.assertFalse(result['positiveWallets'][0]['largeSample'])
+ def test_archive_resume(self):
+  import agent
+  s=agent.Store(':memory:');self.addCleanup(s.db.close)
+  agent.historical_sample(s);agent.historical_sample(s)
+  self.assertEqual(len(s.rows('select * from jobs')),1)
+
 if __name__=='__main__':
  unittest.main()
 
