@@ -61,6 +61,7 @@ jobs:
           BITQUERY_TOKEN: ${{ secrets.BITQUERY_TOKEN }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           HELIUS_API_KEY: ${{ secrets.HELIUS_API_KEY }}
+          COINGECKO_DEMO_API_KEY: ${{ secrets.COINGECKO_DEMO_API_KEY }}
           BITQUERY_PLAN_RPM: ${{ vars.BITQUERY_PLAN_RPM }}
           NVIDIA_PLAN_RPM: ${{ vars.NVIDIA_PLAN_RPM }}
           SCOUT_RUN_SECONDS: '600'

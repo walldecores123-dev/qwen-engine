@@ -4,6 +4,7 @@ from collections import defaultdict
 from history import migrate,collect_history
 from accounting import enrich_trades
 from analysis import evidence_bundles,transaction_evidence
+from valuation import seed_from_trades,fetch_sol_chart
 from research import HISTORY_DAYS, queue_windows, gaps, reconcile, qualify, token_assessment
 D=decimal.Decimal
 decimal.getcontext().prec=40
@@ -62,7 +63,7 @@ class Client:
  def __init__(self,store,seconds=1000):
   self.s=store;self.deadline=time.time()+seconds;self.used=defaultdict(int)
   def rate(k,default):return max(1,float(os.getenv(k) or default)*.9)
-  self.policy={'dex':(270,80,500),'profiles':(54,4,48),'bq':(rate('BITQUERY_PLAN_RPM',3.34),int(os.getenv('SCOUT_BQ_REQUESTS') or '32'),128),'ai':(rate('NVIDIA_PLAN_RPM',2.23),int(os.getenv('SCOUT_AI_REQUESTS','8')),int(os.getenv('SCOUT_AI_DAILY_REQUESTS','36'))),'rpc':(120,int(os.getenv('SCOUT_RPC_CREDITS_PER_RUN','600')),3000)}
+  self.policy={'dex':(270,80,500),'profiles':(54,4,48),'bq':(rate('BITQUERY_PLAN_RPM',3.34),int(os.getenv('SCOUT_BQ_REQUESTS') or '32'),128),'ai':(rate('NVIDIA_PLAN_RPM',2.23),int(os.getenv('SCOUT_AI_REQUESTS','8')),int(os.getenv('SCOUT_AI_DAILY_REQUESTS','36'))),'rpc':(120,int(os.getenv('SCOUT_RPC_CREDITS_PER_RUN','600')),3000),'price':(20,2,100)}
  def admit(self,p,cost=1):
   rpm,scan,daily=self.policy[p]
   if self.used[p]+cost>scan:raise Deferred(p+' per-scan budget reached')
@@ -546,6 +547,12 @@ def run(path='scout.db',seconds=1000):
  try:prices(s,c);pump(s,c,stop_at=c.deadline-5)
  except Deferred as e:s.event('collection_deferred',str(e))
  c.deadline=whole-30
+ if selected:
+  for w in selected:seed_from_trades(s,w)
+  try:
+   bound=history_state(s,selected[0])
+   if bound:fetch_sol_chart(s,c,bound['scope_start'],bound['scope_end'])
+  except Exception as e:s.event('price_deferred',str(e)[:160])
  candidates=wallets(s,account=True)
  report_write(s,start,candidates,[],'reviewing')
  reviews=[]

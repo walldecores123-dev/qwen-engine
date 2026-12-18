@@ -2,6 +2,7 @@
 import json,hashlib
 from decimal import Decimal as D
 from collections import defaultdict
+from valuation import rate as historical_rate
 SOL='So11111111111111111111111111111111111111112'
 USDC='EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
 # Explicit supported route. Other programs remain unresolved, never guessed.
@@ -71,12 +72,12 @@ def enrich_trades(s,w,rows,scope):
   # USD is only inferred from existing contemporaneous, indexed SOL pricing.
   # USDC valuation needs a separate verified historical price; leave unresolved.
   if q!=SOL:continue
-  near=[(abs(ts-t),price) for ts,price in rates if abs(ts-t)<=300]
-  if not near:continue
-  usd=abs(payment)*min(near,key=lambda x:x[0])[1]
+  quote=historical_rate(s,SOL,t,300)
+  if not quote:continue
+  usd=abs(payment)*quote['usd']
   r={'id':'raw:'+sig+':'+w,'signature':sig,'index':0,'t':t,'w':w,'m':m,
    'quote':q,'quoteAmount':str(abs(payment)),'buy':delta>0,'amount':str(abs(delta)),
-   'usd':str(usd),'valid':True,'source':'raw_jupiter_v1','valuation':'indexed_SOL_within_300s'}
+   'usd':str(usd),'valid':True,'source':'raw_jupiter_v1','valuation':quote['source']+'_within_300s'}
   derived.append(r)
   if s.rows("SELECT name FROM sqlite_master WHERE type='table' AND name='canonical_events'"):
    s.execute('INSERT OR REPLACE INTO canonical_events VALUES(?,?,?,?)',(r['id'],w,sig,json.dumps(r)))

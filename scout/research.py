@@ -3,6 +3,7 @@ import json, os, hashlib
 from decimal import Decimal as D
 from collections import defaultdict
 from accounting import keys as canonical_keys,portfolio_views
+from valuation import rate as historical_rate
 SOL='So11111111111111111111111111111111111111112'
 USDC='EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
 CASH={SOL,USDC}
@@ -95,8 +96,8 @@ def reconcile(s,w,trades,history):
   creators+=creator_evidence(tx,w)
   fee_lamports=D(str(meta.get('fee',0))) if keys and keys[0]==w else D(0)
   if fee_lamports:
-   nearby=[(abs(t-(tx.get('blockTime') or 0)),p) for t,p in sol_rates if abs(t-(tx.get('blockTime') or 0))<=3600]
-   if nearby:fees+=fee_lamports/D(10**9)*min(nearby,key=lambda x:x[0])[1]
+   quote=historical_rate(s,SOL,tx.get('blockTime') or 0)
+   if quote:fees+=fee_lamports/D(10**9)*quote['usd']
    else:issues.add('fee_usd_conversion_missing')
   if meta.get('err') is not None:continue
   rows=groups.get(sig,[])

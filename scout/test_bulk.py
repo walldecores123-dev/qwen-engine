@@ -3,6 +3,7 @@ from unittest.mock import patch
 from agent import Store,plan,Client
 from history import get_scan,commit_page,request_options,validate_page
 from accounting import portfolio_views
+from valuation import record,rate,seed_from_trades
 from analysis import evidence_bundle,evidence_bundles,transaction_evidence
 
 def tx(sig,t=1,slot=1):
@@ -61,6 +62,10 @@ class BulkTests(unittest.TestCase):
   s=Store(':memory:');w={'w':'w','tokens':[{'mint':str(i)} for i in range(100)]}
   bundle=evidence_bundle(s,w)
   self.assertEqual(len(bundle['aggregates']['positions']),100)
+ def test_historical_price_requires_close_timestamp(self):
+  s=Store(':memory:');record(s,'SOL',1000,'100','fixture')
+  self.assertEqual(rate(s,'SOL',1200)['usd'],100)
+  self.assertIsNone(rate(s,'SOL',5000))
  def test_unknown_owner_retained_across_pages(self):
   s=Store(':memory:');scan=get_scan(s,'w',0,100);record=tx('a')
   record['meta']['preTokenBalances']=[{'mint':'x'}]
