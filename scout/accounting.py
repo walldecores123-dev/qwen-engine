@@ -47,9 +47,8 @@ def enrich_trades(s,w,rows,scope):
  for r in rows:
   if r.get('valid') and r.get('quote')==SOL and D(r.get('quoteAmount','0'))>0:
    rates.append((r['t'],D(r['usd'])/D(r['quoteAmount'])))
- with s.db:
-  for record in records:
-   tx=json.loads(record['payload']);sig=tx['transaction']['signatures'][0];meta=tx.get('meta') or {};t=tx.get('blockTime')
+ for record in records:
+  tx=json.loads(record['payload']);sig=tx['transaction']['signatures'][0];meta=tx.get('meta') or {};t=tx.get('blockTime')
   if sig in existing or meta.get('err') is not None or not isinstance(t,int):continue
   if not scope.get('scope_start',0)<=t<scope.get('scope_end',0):continue
   instructions=tx['transaction']['message'].get('instructions',[])
