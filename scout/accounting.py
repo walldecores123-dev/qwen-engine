@@ -47,8 +47,9 @@ def enrich_trades(s,w,rows,scope):
  for r in rows:
   if r.get('valid') and r.get('quote')==SOL and D(r.get('quoteAmount','0'))>0:
    rates.append((r['t'],D(r['usd'])/D(r['quoteAmount'])))
- for record in records:
-  tx=json.loads(record['payload']);sig=tx['transaction']['signatures'][0];meta=tx.get('meta') or {};t=tx.get('blockTime')
+ with s.db:
+  for record in records:
+   tx=json.loads(record['payload']);sig=tx['transaction']['signatures'][0];meta=tx.get('meta') or {};t=tx.get('blockTime')
   if sig in existing or meta.get('err') is not None or not isinstance(t,int):continue
   if not scope.get('scope_start',0)<=t<scope.get('scope_end',0):continue
   instructions=tx['transaction']['message'].get('instructions',[])
@@ -80,3 +81,28 @@ def enrich_trades(s,w,rows,scope):
   if s.rows("SELECT name FROM sqlite_master WHERE type='table' AND name='canonical_events'"):
    s.execute('INSERT OR REPLACE INTO canonical_events VALUES(?,?,?,?)',(r['id'],w,sig,json.dumps(r)))
  return rows+derived
+
+def index_events(s,w):
+ """Archive an auditable classification for every fetched transaction; unknown is not a trade."""
+ records=s.rows('SELECT e.payload FROM evidence e JOIN wallet_evidence we ON we.id=e.id WHERE we.wallet=?',(w,))
+ counts=defaultdict(int)
+ with s.db:
+  for record in records:
+   tx=json.loads(record['payload']);signature=tx['transaction']['signatures'][0]
+   meta=tx.get('meta') or {};instructions=tx['transaction']['message'].get('instructions',[])
+   pre=balances(tx,w,'preTokenBalances');post=balances(tx,w,'postTokenBalances')
+   changes=defaultdict(D)
+   for mint,quantity in pre.values():changes[mint]-=quantity
+   for mint,quantity in post.values():changes[mint]+=quantity
+   changes={m:str(q) for m,q in changes.items() if q}
+   programs=[i.get('programId') for i in instructions]
+   types=[i['parsed'].get('type') for i in instructions if isinstance(i.get('parsed'),dict)]
+   kind='failed_fee' if meta.get('err') is not None else 'jupiter_route' if JUPITER in programs else 'token_movement' if changes else 'native_or_other'
+   if kind=='token_movement' and types and all(t in ('transfer','transferChecked','syncNative','closeAccount') for t in types):
+    kind='transfer_or_wrap'
+   event={'wallet':w,'signature':signature,'slot':tx.get('slot'),'transactionIndex':tx.get('transactionIndex'),
+    'time':tx.get('blockTime'),'kind':kind,'programs':programs,'instructionTypes':types,
+    'tokenDeltas':changes,'feeLamports':str(meta.get('fee',0)),'source':'rpc:'+signature}
+   s.db.execute('INSERT OR REPLACE INTO canonical_events VALUES(?,?,?,?)',('event:'+w+':'+signature,w,signature,json.dumps(event)))
+   counts[kind]+=1
+ return dict(counts)

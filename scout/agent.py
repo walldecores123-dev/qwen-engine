@@ -2,7 +2,7 @@
 import os,json,time,sqlite3,hashlib,urllib.request,urllib.error,datetime,decimal,random,re,sys
 from collections import defaultdict
 from history import migrate,collect_history
-from accounting import enrich_trades
+from accounting import enrich_trades,index_events
 from analysis import evidence_bundles,transaction_evidence
 from valuation import seed_from_trades,fetch_chart,USDC,SOL
 from research import HISTORY_DAYS, queue_windows, gaps, reconcile, qualify, token_assessment
@@ -548,7 +548,10 @@ def run(path='scout.db',seconds=1000):
  except Deferred as e:s.event('collection_deferred',str(e))
  c.deadline=whole-30
  if selected:
-  for w in selected:seed_from_trades(s,w)
+  for w in selected:
+   seed_from_trades(s,w)
+   try:index_events(s,w)
+   except Exception as e:s.event('decode_deferred',w+' '+str(e)[:160])
   try:
    bound=history_state(s,selected[0])
    if bound:
