@@ -75,6 +75,35 @@ class BudgetTests(unittest.TestCase):
   r={'TradeIndex':1,'TransactionHeader':{'Hash':'tx'},'Pair':{'Token':{'Address':'B'*32},'QuoteToken':{'Address':'So11111111111111111111111111111111111111112'}},'Side':'Buy','Amounts':{'Base':'1','Quote':'2'},'AmountsInUsd':{'Base':'5','Quote':'5'},'Trader':{'Address':'A'*32},'Block':{'Time':'2026-12-15T00:00:00Z'}}
   a=normalize(r);self.assertTrue(a['valid']);self.assertEqual(a['id'],normalize(r)['id'])
   r['TradeIndex']=2;self.assertNotEqual(a['id'],normalize(r)['id'])
+class DiscoveryTests(unittest.TestCase):
+ def test_rotation_and_recovery(self):
+  import agent
+  s=agent.Store(':memory:')
+  self.addCleanup(s.db.close)
+  for c in 'ABCDEFGHJKLM':
+   s.add(c*32)
+   s.execute('insert into prices values(?,?,?,?,?,?)',(c,agent.now(),c*32,1,6000,'{"priceChange":{"h24":"-70"}}'))
+  agent.plan_tokens(s)
+  self.assertEqual(len(s.rows('select * from token_targets')),12)
+  self.assertEqual(len(s.rows('select * from jobs')),10)
+  s.execute('delete from prices')
+  s.execute("update jobs set status='complete'")
+  agent.plan_tokens(s)
+  self.assertEqual(s.rows('select count(distinct address) n from jobs')[0]['n'],12)
+  self.assertEqual(s.rows("select count(*) n from jobs where status='pending'")[0]['n'],10)
+ def test_two_assets_one_trade(self):
+  import agent
+  s=agent.Store(':memory:')
+  self.addCleanup(s.db.close)
+  s.job('market','',0,2)
+  j=s.rows('select * from jobs')[0]
+  row=dict(id='id',t=1,w='w',m='A'*32,quote='B'*32)
+  for _ in range(2):s.commit_page(j,[row])
+  self.assertEqual(len(s.rows('select * from trades')),1)
+  self.assertEqual(len(s.rows('select * from tokens')),2)
+  agent.plan_tokens(s)
+  self.assertFalse(s.rows('select * from token_targets'))
+
 if __name__=='__main__':
  unittest.main()
 
