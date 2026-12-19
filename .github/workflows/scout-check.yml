@@ -1,0 +1,45 @@
+name: Scout integration checks
+on:
+  push:
+    branches: [wallet-scout-agent]
+    paths: ['scout/WalletScout.cjs', '.github/workflows/scout-check.yml']
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Wallet accounting
+        run: node scout/WalletScout.cjs --test
+      - name: Live public discovery
+        run: |
+          node scout/WalletScout.cjs
+          node <<'JS'
+          const fs=require('fs')
+          const watch=JSON.parse(fs.readFileSync('watch-v2.json'))
+          const n=Object.values(watch).filter(h=>h.samples?.length).length
+          console.log('Tracked',Object.keys(watch).length,'priced',n)
+          if(!n)throw Error('No live price samples')
+          JS
+      - name: Reviewer live check
+        env:
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+        run: |
+          node <<'JS'
+          (async()=>{
+          const model='minimaxai/minimax-m3.1-flash'
+          const r=await fetch('https://integrate.api.nvidia.com/v1/chat/completions',{method:'POST',headers:{Authorization:'Bearer '+process.env.NVIDIA_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({model,max_tokens:2048,messages:[{role:'user',content:'Audit: wallet gains $1000 on one token and loses $1200 elsewhere. Is it consistently profitable? Answer in one sentence.'}]}),signal:AbortSignal.timeout(90000)})
+          console.log('Reviewer HTTP',r.status)
+          if(!r.ok)throw Error('Reviewer unavailable')
+          const t=(await r.json()).choices?.[0]?.message?.content
+          console.log('Reviewer usable reply',!!t?.trim())
+          if(!t?.trim())throw Error('No answer')
+          })().catch(e=>{console.error(e.message);process.exitCode=1})
+          JS

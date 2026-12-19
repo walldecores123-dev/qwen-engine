@@ -12,3 +12,11 @@ data/
 .cache/
 __pycache__/
 logs/
+
+# Private agent outputs
+scout.db*
+report.json*
+private-run.log*
+watch-v2.json
+*.gpg
+scout-*.json

@@ -1,0 +1,26 @@
+name: Scout audit
+on:
+  push:
+    branches: [wallet-scout-agent]
+    paths: ['.github/workflows/scout-audit.yml']
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - name: Inventory and API schema
+        env:
+          BITQUERY_TOKEN: ${{ secrets.BITQUERY_TOKEN }}
+        run: |
+          git ls-files
+          python - <<'PY'
+          import json,urllib.request,os
+          q='{__schema{types{name kind fields{name type{kind name ofType{kind name}} args{name type{kind name ofType{kind name}}}} inputFields{name type{kind name ofType{kind name}}}}}}'
+          r=json.load(urllib.request.urlopen(urllib.request.Request('https://streaming.bitquery.io/graphql',data=json.dumps({'query':q}).encode(),headers={'Authorization':'Bearer '+os.environ['BITQUERY_TOKEN'],'Content-Type':'application/json'}),timeout=60))
+          types=r.get('data',{}).get('__schema',{}).get('types',[])
+          wanted=[t for t in types if t['name'].startswith('Trading') and any(s in t['name'] for s in ['Trade','Block','Transaction','Limit','Time'])]
+          print('SCHEMA',json.dumps(wanted)[:65000])
+          PY
