@@ -29,3 +29,14 @@ MiniMax M3.1 Flash replaces the unavailable Mistral endpoint as independent revi
 DEX profiles run at up to 54 RPM and token snapshots at 270 RPM, both 90% of published endpoint ceilings. Actual demand is lower. Set repository variables BITQUERY_PLAN_RPM and NVIDIA_PLAN_RPM to verified account ceilings. The collector uses 90% of those values. Until configured, pacing remains 3 and 2 RPM respectively. Retry-After is honoured. Per-pass request budgets remain 24 for Bitquery and 6 for NVIDIA. An increased RPM does not increase monthly points or guarantee faster model responses.
 
 The scout finds sellers and checks up to 2000 rows over 27 days. Its ten-position, five-sale-day label is preliminary. The build guide's 30 closed positions, 60 days, fee and transfer reconciliation, independent-token assessment and future observation criteria are not implemented. Do not present the label as final qualification.
+
+## Fallen-token study: free-source setup
+
+`python scout/study.py run` (or one stage at a time) builds the fallen-token study from free sources.
+
+- **Token universe.** `discover` reads GeckoTerminal pools, new pools and trending pools plus DexScreener profiles. These are current snapshots with no free historical feed, so each run adds to the study's own token history. Run it daily; the first-seen time is kept in each token's classification evidence.
+- **Helius (free key).** Set `HELIUS_API_KEY` in the environment before running. RPC calls then go to Helius with their own budgets (`STUDY_HELIUS_RPM`, `STUDY_HELIUS_RUN`, `STUDY_HELIUS_DAILY`; defaults 300 per minute, 3000 per run, 25000 per day) and fall back to the public endpoint if the key is rejected. The key is only placed in the request URL and is never logged or stored.
+- **Wallet history.** With a key, `traders` also decodes each trader's own transactions (`STUDY_WALLET_DECODE`, default 100 per page; `STUDY_TRADER_RPC`, default 2500 calls per run). Pages that are only partly decoded are served again, never skipped. A wallet counts as having a complete history only when every signature back to the start was enumerated and decoded.
+- **Labels.** `exit_skill` means the wallet sold before the fall confirmation at a verified profit and is not the token's creator or a launch-slot (2 slots) buyer. `fallen_exit_skill:N` on a wallet counts those tokens. The full list is exported to `data/study/export/exit-skill-wallets.json`.
+- **Gate.** The consistency gate uses full positions rebuilt from swaps and the measured history length. It rejects any wallet whose history is incomplete or shorter than 90 days, and names the reasons.
+- **Crashed stages.** A stage that raises is now shown as `ERROR` in `RUN_STATE.md` and stays eligible for re-run instead of being marked complete.

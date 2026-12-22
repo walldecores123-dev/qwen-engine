@@ -1,0 +1,91 @@
+name: Fallen token study
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 */8 * * *'
+concurrency:
+  group: fallen-study
+  cancel-in-progress: false
+permissions:
+  contents: read
+  actions: read
+jobs:
+  study:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Tests
+        run: python -m unittest discover -s scout -p 'test_*.py'
+      - name: Restore previous study database
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCOUT_KEY: ${{ secrets.SCOUT_STORAGE_KEY }}
+        run: |
+          set -uo pipefail
+          umask 077
+          mkdir -p data/study
+          test -n "$SCOUT_KEY" || { echo "::error::Add the SCOUT_STORAGE_KEY secret (any long passphrase you choose)"; exit 1; }
+          runs=$(gh api "repos/${{ github.repository }}/actions/runs?status=completed&per_page=100" --jq '.workflow_runs[] | select(.name == "Fallen token study" and .conclusion != "cancelled") | .id')
+          for prior in $runs; do
+            artifact=$(gh api "repos/${{ github.repository }}/actions/runs/$prior/artifacts" --jq '[.artifacts[] | select(.name == "study-state" and .expired == false)][0].id // empty')
+            if test -z "$artifact"; then continue; fi
+            mkdir -p "prior/$prior"
+            gh run download "$prior" --repo "${{ github.repository }}" --name study-state --dir "prior/$prior"
+            if test -f "prior/$prior/study.db.gpg"; then
+              gpg --batch --pinentry-mode loopback --passphrase-fd 0 -o data/study/study.db -d "prior/$prior/study.db.gpg" <<< "$SCOUT_KEY"
+              echo "Restored study database from run $prior"
+              break
+            fi
+          done
+          test -f data/study/study.db && echo "Using existing database" || echo "Starting a fresh study"
+      - name: Run the study
+        env:
+          HELIUS_API_KEY: ${{ secrets.HELIUS_API_KEY }}
+          COINGECKO_DEMO_API_KEY: ${{ secrets.COINGECKO_DEMO_API_KEY }}
+          STUDY_RUN_SECONDS: '1800'
+        run: |
+          umask 077
+          python -u scout/study.py run 2>&1 | tee study-run.log
+      - name: Show results
+        if: always()
+        run: |
+          python scout/study.py status || true
+          ls -la data/study/export 2>/dev/null || true
+          test -f data/study/export/exit-skill-wallets.json && head -c 4000 data/study/export/exit-skill-wallets.json || true
+      - name: Encrypt database
+        if: always()
+        env:
+          SCOUT_KEY: ${{ secrets.SCOUT_STORAGE_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          python - <<'PY'
+          import sqlite3,os
+          p='data/study/study.db'
+          if os.path.exists(p):
+              c=sqlite3.connect(p); c.execute('PRAGMA wal_checkpoint(TRUNCATE)'); c.close()
+          PY
+          test -f data/study/study.db && gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 --cipher-algo AES256 -c -o study.db.gpg data/study/study.db <<< "$SCOUT_KEY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: study-state
+          path: study.db.gpg
+          retention-days: 90
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: study-results
+          path: |
+            data/study/export
+            data/study/RUN_STATE.md
+            RUN_STATE.md
+          retention-days: 90
+          if-no-files-found: ignore
